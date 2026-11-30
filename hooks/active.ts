@@ -35,13 +35,14 @@ export type ActiveQuiz = {
 // `quiz: null` is a state of its own, saved with a higher seq, so an older copy can never bring a quiz back.
 export type ActiveFile = { version: 1; seq: number; quiz: ActiveQuiz | null }
 
-export type ActiveLoad = { file: ActiveFile; isWritable: boolean; notice?: string }
+// `isUnreadable` tells a file that could not be read from one that was read and holds no quiz (here and below).
+export type ActiveLoad = { file: ActiveFile; isWritable: boolean; notice?: string; isUnreadable?: true }
 
 // What an update does to the quiz. Giving back the quiz it was handed means "no change": nothing is written.
 export type Change = (quiz: ActiveQuiz | null) => ActiveQuiz | null
 
 // `quiz` is the quiz as it now stands on disk: the changed one only if the save went through.
-export type Update = { quiz: ActiveQuiz | null; isChanged: boolean; isSaved: boolean; notice?: string }
+export type Update = { quiz: ActiveQuiz | null; isChanged: boolean; isSaved: boolean; notice?: string; isUnreadable?: true }
 
 export const emptyActive = (): ActiveFile => ({ version: 1, seq: 0, quiz: null })
 
@@ -90,7 +91,7 @@ const unreadableNotice = (reason: string) =>
   `after-build-quiz: could not read active.json (${reason}); not using or overwriting it this session`
 
 // Reading only, for the status line: a plain path is enough, and nothing is ever written,
-// not even the copy aside. `isUnreadable` tells a file that could not be read from one with no quiz.
+// not even the copy aside.
 export const peekActive = async (
   io: StoreIO, dataDir: string,
 ): Promise<{ quiz: ActiveQuiz | null; notice?: string; isUnreadable?: true }> => {
@@ -114,7 +115,7 @@ export const loadActive = async (io: StoreIO, dataDir: SafeDataDir, now: string)
     const loaded = await loadStore(io, dataDir, ACTIVE_FILE, now)
     switch (loaded.kind) {
       case 'unreadable':
-        return { file: emptyActive(), isWritable: false, notice: unreadableNotice(loaded.reason) }
+        return { file: emptyActive(), isWritable: false, notice: unreadableNotice(loaded.reason), isUnreadable: true }
       case 'found':
         return { file: loaded.value, isWritable: true }
       case 'asideFailed':
@@ -133,7 +134,7 @@ export const loadActive = async (io: StoreIO, dataDir: SafeDataDir, now: string)
         return { file: emptyActive(), isWritable: true }
     }
   } catch {
-    return { file: emptyActive(), isWritable: false }
+    return { file: emptyActive(), isWritable: false, isUnreadable: true }
   }
 }
 
@@ -155,7 +156,9 @@ const updateNow = async (io: StoreIO, dataDir: SafeDataDir, now: string, change:
   const loaded = await loadActive(io, dataDir, now)
   const before = loaded.file.quiz
   const told = (update: Update): Update => (loaded.notice === undefined ? update : { ...update, notice: loaded.notice })
-  if (!loaded.isWritable) return told({ quiz: before, isChanged: false, isSaved: false })
+  if (!loaded.isWritable) {
+    return told({ quiz: before, isChanged: false, isSaved: false, ...(loaded.isUnreadable === true ? { isUnreadable: true } : {}) })
+  }
 
   let after: ActiveQuiz | null
   try {
@@ -177,5 +180,5 @@ let chain: Promise<unknown> = Promise.resolve()
 export const updateActive = (io: StoreIO, dataDir: SafeDataDir, now: string, change: Change): Promise<Update> => {
   const run = chain.then(() => updateNow(io, dataDir, now, change))
   chain = run.catch(() => undefined)
-  return run.catch((): Update => ({ quiz: null, isChanged: false, isSaved: false }))
+  return run.catch((): Update => ({ quiz: null, isChanged: false, isSaved: false, isUnreadable: true }))
 }

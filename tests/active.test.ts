@@ -170,8 +170,25 @@ describe('active.json: corrupt, partial and unreadable state (as queue.json)', (
     expect(loaded.isWritable).toBe(false)
     expect(loaded.file).toEqual(fileOf(null, 0))
     expect(loaded.notice).toBe('after-build-quiz: could not read active.json (Error: EIO); not using or overwriting it this session')
-    expect(updated).toEqual({ quiz: null, isChanged: false, isSaved: false, notice: loaded.notice })
+    expect(updated).toEqual({ quiz: null, isChanged: false, isSaved: false, notice: loaded.notice, isUnreadable: true })
     expect(fs.writes).toEqual([])
+  })
+
+  test('an update tells a file it could not read from one with no quiz; a corrupt file was read, even if its copy aside fails', async () => {
+    const unreadable = memoryFs({ [ACTIVE_TMP]: fileText(quizOf(), 2) })
+    unreadable.makeUnreadable(ACTIVE)
+    const same: (quiz: ActiveQuiz | null) => ActiveQuiz | null = quiz => quiz
+    const updates = [
+      await updateActive(unreadable.io, DIR, NOW, same),
+      await updateActive(brokenIo, DIR, NOW, same),
+      await updateActive(memoryFs().io, DIR, NOW, same),
+      await updateActive(memoryFs({ [ACTIVE]: fileText(null, 2) }).io, DIR, NOW, same),
+      await updateActive(memoryFs({ [ACTIVE]: '{ broken' }).io, DIR, NOW, same),
+      await updateActive(failingWrites(memoryFs({ [ACTIVE]: '{ broken' }).io), DIR, NOW, same),
+    ]
+    expect(updates.map(one => [one.quiz, one.isUnreadable === true])).toEqual([
+      [null, true], [null, true], [null, false], [null, false], [null, false], [null, false],
+    ])
   })
 
   test('a file system that fails every call never throws', async () => {

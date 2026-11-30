@@ -645,6 +645,283 @@ describe('the status after a commit or a sweep: the quiz as it is now', () => {
   })
 })
 
+// Without this, a prompt sent while active.json cannot be read would count as "no quiz" from then on.
+describe('a pause that could not read active.json: the quiz is still this session\'s', () => {
+  const promptHere = async ($: Engine, w: World, text = 'fix the login bug') => {
+    const entered = await $.prompt.submit(prompt(text))
+    await w.settle()
+    return entered
+  }
+
+  test('a prompt while the file cannot be read; once it can, the next prompt pauses the quiz', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 1)
+    await startLive($, w, quizOf({ held: DRAFT }))
+
+    w.fs.makeUnreadable(ACTIVE)
+    await promptHere($, w)
+    w.fs.makeReadable(ACTIVE)
+    expect(activeOf(w).quiz!.isPaused).toBe(false)
+    await promptHere($, w)
+
+    expect(activeOf(w).quiz).toEqual(quizOf({ held: DRAFT, isPaused: true, pausedAt: PAUSED_AT }))
+    expect(w.statuses.at(-1)).toBe(PAUSED)
+  })
+
+  test('a prompt while the file cannot be read; once it can, session end pauses the quiz', async ($, on) => {
+    const w = world(on, [])
+    await startLive($, w)
+
+    w.fs.makeUnreadable(ACTIVE)
+    await promptHere($, w)
+    w.fs.makeReadable(ACTIVE)
+    await $.session.end(END)
+
+    expect(activeOf(w).quiz!.isPaused).toBe(true)
+  })
+
+  test('three prompts while it cannot be read: each enters unchanged, one notice, nothing written, the status never says paused', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 1)
+    await startLive($, w, quizOf({ held: DRAFT }))
+    const writes = w.fs.writes.length
+
+    w.fs.makeUnreadable(ACTIVE)
+    const entered = [await promptHere($, w, 'one'), await promptHere($, w, 'two'), await promptHere($, w, 'three')]
+
+    expect(entered).toEqual([{ text: 'one' }, { text: 'two' }, { text: 'three' }])
+    expect(shown(w).length).toBe(1)
+    expect(shown(w)[0]!.text.startsWith('after-build-quiz: could not read active.json (')).toBe(true)
+    expect(w.fs.writes.length).toBe(writes)
+    expect(w.statuses.every(status => status === '1 quiz pending')).toBe(true)
+    expect(JSON.stringify({ logs: w.logs, statuses: w.statuses, entered })).not.toContain(CANARY)
+  })
+
+  const noMoreIo = async ($: Engine, w: World) => {
+    const mark = w.order.length
+    await promptHere($, w)
+    expect(w.order.slice(mark)).toEqual(['prompt'])
+  }
+
+  test('a file that was read and holds no quiz (another session finished it) is no quiz: the next prompt costs no I/O', async ($, on) => {
+    const w = world(on, [])
+    await startLive($, w)
+    seedQuiz(w, null, 2)
+    await promptHere($, w)
+    await noMoreIo($, w)
+  })
+
+  test('a corrupt file was read, even when it cannot be copied aside: no quiz, one notice, the file as it was, no I/O on the next prompt', async ($, on) => {
+    const w = world(on, [])
+    await startLive($, w)
+    w.fs.store.set(ACTIVE, '{ broken')
+    w.fs.io.write = async () => { throw new Error('EACCES') }
+    await promptHere($, w)
+
+    expect(shown(w).map(log => log.text)).toEqual([
+      'after-build-quiz: active.json is corrupt and could not be copied aside; not overwriting it this session',
+    ])
+    expect(w.fs.store.get(ACTIVE)).toBe('{ broken')
+    await noMoreIo($, w)
+  })
+})
+
+// session.start runs again in the same plugin load after /clear and /resume. A view is kept over a failed
+// read only for the session it was seen in.
+describe('session.start again, active.json unreadable', () => {
+  const OTHER = 'session-two'
+  const PAUSED_HERE = quizOf({ isPaused: true, pausedAt: OLD })
+
+  const startHere = async ($: Engine, w: World) => {
+    await $.session.start(START)
+    await w.settle()
+  }
+  const startUnreadable = async ($: Engine, w: World) => {
+    w.fs.makeUnreadable(ACTIVE)
+    await startHere($, w)
+  }
+  // the view is not visible by itself: a running quiz is one that the next prompt pauses
+  const isRunningHere = async ($: Engine, w: World) => {
+    w.fs.makeReadable(ACTIVE)
+    await $.prompt.submit(prompt('fix the login bug'))
+    await w.settle()
+    return activeOf(w).quiz!.isPaused
+  }
+  const costsNoIo = async ($: Engine, w: World) => {
+    w.fs.makeReadable(ACTIVE)
+    const mark = w.order.length
+    await $.prompt.submit(prompt('fix the login bug'))
+    await w.settle()
+    expect(w.order.slice(mark)).toEqual(['prompt'])
+  }
+
+  test('the same session: a running quiz stays running, and the next prompt pauses it', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 1)
+    await startLive($, w)
+    await startUnreadable($, w)
+    expect(w.statuses.at(-1)).toBe('1 quiz pending')
+    expect(await isRunningHere($, w)).toBe(true)
+  })
+
+  test('the same session: a paused quiz stays paused in the status', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 2)
+    seedQuiz(w, PAUSED_HERE)
+    await startHere($, w)
+    await startUnreadable($, w)
+    expect(w.statuses).toEqual([`${PAUSED} · 2 pending`, `${PAUSED} · 2 pending`])
+  })
+
+  test('the same session: a quiz a prompt paused stays paused in the status', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 1)
+    await startLive($, w)
+    await $.prompt.submit(prompt('fix the login bug'))
+    await w.settle()
+    await startUnreadable($, w)
+    expect(w.statuses.at(-1)).toBe(PAUSED)
+  })
+
+  test('the same session, ended while the file could not be read: a running quiz stays running', async ($, on) => {
+    const w = world(on, [])
+    await startLive($, w)
+    w.fs.makeUnreadable(ACTIVE)
+    await $.session.end(END)
+    await startHere($, w)
+    expect(await isRunningHere($, w)).toBe(true)
+  })
+
+  test('the same session: a quiz first seen after a commit stays running', async ($, on) => {
+    const repo = makeRepo('C:/work/foo')
+    const base = commit(repo, { committedAt: OLD })
+    const w = world(on, [repo], { onTool: () => { commit(repo) } })
+    await saveQueue(w.fs.io, DATA, { ...emptyQueue(), lastSeen: { 'C:/work/foo::main': base.hash } })
+    seedQuiz(w, quizOf())
+    await startUnreadable($, w)
+    w.fs.makeReadable(ACTIVE)
+    await $.tool.call({ tool: 'Bash', command: 'git commit -m "Add a"' })
+    await w.settle()
+
+    await startUnreadable($, w)
+    expect(await isRunningHere($, w)).toBe(true)
+  })
+
+  test('the same session, its id unreadable at the first start: a quiz first seen after a commit stays running', async ($, on) => {
+    const repo = makeRepo('C:/work/foo')
+    const base = commit(repo, { committedAt: OLD })
+    const w = world(on, [repo], { onTool: () => { commit(repo) } })
+    await saveQueue(w.fs.io, DATA, { ...emptyQueue(), lastSeen: { 'C:/work/foo::main': base.hash } })
+    seedQuiz(w, quizOf())
+    w.breakSessionId()
+    await startHere($, w)
+    w.restoreSessionId()
+    await $.tool.call({ tool: 'Bash', command: 'git commit -m "Add a"' })
+    await w.settle()
+
+    await startUnreadable($, w)
+    expect(await isRunningHere($, w)).toBe(true)
+  })
+
+  test('another session: a running quiz of the old one is no quiz here; the next prompt costs no I/O', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 1)
+    await startLive($, w)
+    w.enterSession(OTHER)
+    await startUnreadable($, w)
+    expect(w.statuses.at(-1)).toBe('1 quiz pending')
+    await costsNoIo($, w)
+    expect(activeOf(w).quiz!.isPaused).toBe(false)
+  })
+
+  test('another session: a paused quiz seen by the old one is not in the status', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 2)
+    seedQuiz(w, PAUSED_HERE)
+    await startHere($, w)
+    w.enterSession(OTHER)
+    await startUnreadable($, w)
+    expect(w.statuses).toEqual([`${PAUSED} · 2 pending`, '2 quizzes pending'])
+  })
+
+  test('another session, then the old one again, both unreadable: still no quiz (the running view was dropped)', async ($, on) => {
+    const w = world(on, [])
+    await startLive($, w)
+    w.enterSession(OTHER)
+    await startUnreadable($, w)
+    w.enterSession(SESSION)
+    await startHere($, w)
+    await costsNoIo($, w)
+  })
+
+  test("another session that could read the file once: from then on its own view is the one kept", async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 1)
+    await startLive($, w)
+    w.enterSession(OTHER)
+    await startHere($, w)
+    expect(w.statuses.at(-1)).toBe(PAUSED) // the other session's running quiz
+
+    await startUnreadable($, w)
+    expect(w.statuses.at(-1)).toBe(PAUSED)
+  })
+
+  test('another session: once the file can be read, a commit shows the quiz as paused', async ($, on) => {
+    const repo = makeRepo('C:/work/foo')
+    const base = commit(repo, { committedAt: OLD })
+    const w = world(on, [repo], { onTool: () => { commit(repo) } })
+    await saveQueue(w.fs.io, DATA, { ...emptyQueue(), lastSeen: { 'C:/work/foo::main': base.hash } })
+    await startLive($, w)
+    w.enterSession(OTHER)
+    await startUnreadable($, w)
+
+    w.fs.makeReadable(ACTIVE)
+    await $.tool.call({ tool: 'Bash', command: 'git commit -m "Add a"' })
+    await w.settle()
+    expect(w.statuses.at(-1)).toBe(PAUSED)
+  })
+
+  test('another session whose first prompt comes before its start: the view that prompt left is its own, and is kept', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 1)
+    await startLive($, w)
+    w.enterSession(OTHER)
+    await $.prompt.submit(prompt('fix the login bug'))
+    await w.settle()
+    expect(w.statuses.at(-1)).toBe(PAUSED) // the old session's running quiz, seen from here
+    expect(activeOf(w).quiz!.isPaused).toBe(false)
+
+    await startUnreadable($, w)
+    expect(w.statuses.at(-1)).toBe(PAUSED)
+  })
+
+  test('a prompt before any session start: no quiz, no I/O', async ($, on) => {
+    const w = world(on, [])
+    seedQuiz(w, quizOf())
+    await costsNoIo($, w)
+    expect(activeOf(w).quiz!.isPaused).toBe(false)
+  })
+
+  test('a session whose id cannot be read cannot be matched: no quiz, even with a readable file', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 2)
+    seedQuiz(w, PAUSED_HERE)
+    await startHere($, w)
+    w.breakSessionId()
+    await startHere($, w)
+    expect(w.statuses).toEqual([`${PAUSED} · 2 pending`, '2 quizzes pending'])
+  })
+
+  test('the first start of a load, unreadable: no quiz', async ($, on) => {
+    const w = world(on, [])
+    await seedPending(w, 1)
+    seedQuiz(w, quizOf())
+    await startUnreadable($, w)
+    expect(w.statuses).toEqual(['1 quiz pending'])
+    await costsNoIo($, w)
+  })
+})
+
 describe('corrupt pause state', () => {
   test('corrupt at session start: one notice, no quiz, the pending count shows, active.json is not touched', async ($, on) => {
     const w = world(on, [])

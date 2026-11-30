@@ -45,6 +45,7 @@ export const world = (
   let isCwdBroken = false
   let isFsBroken = false
   let isSessionIdBroken = false
+  let sessionId = options.sessionId ?? SESSION
   const touched: string[] = [] // every path a file call named, in order
   const fsCall = (path: string) => {
     order.push('fs')
@@ -60,7 +61,7 @@ export const world = (
   })
   on('session.id', () => {
     if (isSessionIdBroken) throw new Error('session id unavailable')
-    return { value: options.sessionId ?? SESSION }
+    return { value: sessionId }
   })
   on('process.run', async ($, e) => {
     order.push('git')
@@ -111,6 +112,9 @@ export const world = (
     breakCwd: () => { isCwdBroken = true },
     breakFs: () => { isFsBroken = true },
     breakSessionId: () => { isSessionIdBroken = true },
+    restoreSessionId: () => { isSessionIdBroken = false },
+    // /clear and /resume: the same plugin load goes on under another session id
+    enterSession: (id: string) => { sessionId = id },
   }
 }
 

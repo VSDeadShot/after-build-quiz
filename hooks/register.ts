@@ -30,8 +30,9 @@ type State = {
   shownOnce: Set<string>
   // How this session sees the quiz in active.json: read at session start and again after a commit or a
   // sweep (another session may have changed it), and kept in step by the pause below (and by /quiz).
-  // Only 'live' makes a prompt or a session end touch the file.
-  quiz: QuizView
+  // Only a 'live' view makes a prompt or a session end touch the file. A read that fails keeps it. It goes
+  // with the session it was seen in: /clear and /resume bring another id.
+  quiz: { view: QuizView; sessionId: string | undefined }
 }
 
 const oneLine = (error: unknown): string => String(error).replace(/\s+/g, ' ').trim()
@@ -144,11 +145,11 @@ async function pauseQuiz($: EngineInterface, state: State, endingSession?: strin
     const sessionId = endingSession ?? await $.session.id()
     const updated = await updateActive(ioOf($), dataDir, now, pauseIfLive(sessionId, now))
     if (updated.notice !== undefined) noticeOnce($, state, 'active', updated.notice)
-    state.quiz = viewOf(updated.quiz, sessionId)
+    if (updated.isUnreadable !== true) state.quiz = { view: viewOf(updated.quiz, sessionId), sessionId }
     if (endingSession !== undefined) return
 
     const loaded = await peekQueue(ioOf($), dataDir)
-    $.ui.status(statusLine(loaded.queue, state.quiz))
+    $.ui.status(statusLine(loaded.queue, state.quiz.view))
   } catch (error) {
     debug($, `quiz not paused: ${oneLine(error)}`)
   }
@@ -170,34 +171,39 @@ async function watch<R>($: EngineInterface, state: State, command: string, isBac
   return ran
 }
 
-// How this session sees the quiz in active.json. Reading only; undefined when it could not be read.
-async function readQuizView($: EngineInterface, state: State, dataDir: string): Promise<QuizView | undefined> {
+// How this session sees the quiz in active.json. Reading only; no view when the file could not be read,
+// and neither when the session id could not.
+async function readQuizView($: EngineInterface, state: State, dataDir: string): Promise<{ sessionId?: string; view?: QuizView }> {
   try {
     const peeked = await peekActive(ioOf($), dataDir)
     if (peeked.notice !== undefined) noticeOnce($, state, 'active-read', peeked.notice)
-    return peeked.isUnreadable === true ? undefined : viewOf(peeked.quiz, await $.session.id())
+    const sessionId = await $.session.id()
+    return peeked.isUnreadable === true ? { sessionId } : { sessionId, view: viewOf(peeked.quiz, sessionId) }
   } catch (error) {
     debug($, `active quiz not read: ${oneLine(error)}`)
-    return undefined
+    return {}
   }
 }
 
 // After a commit or a sweep, on the line: the quiz as it is now. A failed read keeps the view this
 // session had: reading it as no quiz would stop a running quiz from pausing.
 async function refreshStatus($: EngineInterface, state: State, dataDir: string, queue: Queue) {
-  const view = await readQuizView($, state, dataDir)
-  if (view !== undefined) state.quiz = view
-  $.ui.status(statusLine(queue, state.quiz))
+  const { sessionId, view } = await readQuizView($, state, dataDir)
+  if (view !== undefined) state.quiz = { view, sessionId }
+  $.ui.status(statusLine(queue, state.quiz.view))
 }
 
 // The status line reads the queue file and active.json only: no git, no model, no writes.
+// A failed read keeps the view only for the session it was seen in; any other session starts with no quiz.
 async function showStatus($: EngineInterface, state: State) {
   try {
     const dataDir = await dataDirOf($, state)
     const loaded = await peekQueue(ioOf($), dataDir)
     if (loaded.notice !== undefined) noticeOnce($, state, 'queue', loaded.notice)
-    state.quiz = (await readQuizView($, state, dataDir)) ?? 'none'
-    $.ui.status(statusLine(loaded.queue, state.quiz))
+    const { sessionId, view } = await readQuizView($, state, dataDir)
+    const isSameSession = sessionId !== undefined && sessionId === state.quiz.sessionId
+    state.quiz = { view: view ?? (isSameSession ? state.quiz.view : 'none'), sessionId }
+    $.ui.status(statusLine(loaded.queue, state.quiz.view))
   } catch (error) {
     debug($, `status line not set: ${oneLine(error)}`)
   }
@@ -210,7 +216,7 @@ export const register: Register = (on, options) => {
     line: makeLine(),
     dataDirVerdict: undefined,
     shownOnce: new Set(),
-    quiz: 'none',
+    quiz: { view: 'none', sessionId: undefined },
   }
 
   on('tool.call', { tool: 'Bash' }, ($, e, next) =>
@@ -244,7 +250,7 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     const entered = await next(e)
     try {
-      if (state.quiz === 'live' && entered.drop === undefined && isPausingPrompt(e)) {
+      if (state.quiz.view === 'live' && entered.drop === undefined && isPausingPrompt(e)) {
         $.clock.after(0, () => {
           void state.line(() => pauseQuiz($, state))
         })
@@ -260,7 +266,7 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     const ended = await next(e)
     try {
-      if (state.quiz === 'live') {
+      if (state.quiz.view === 'live') {
         await state.line(() => pauseQuiz($, state, e.sessionId))
       }
     } catch {
