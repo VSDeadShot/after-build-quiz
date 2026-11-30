@@ -182,7 +182,8 @@ For that session the queue reads as empty and nothing is queued, or no quiz is o
 says so, and both files stay as they are. Commits made meanwhile are picked up once the file can be read
 again, for repos and branches the plugin has already seen; a first commit on a new repo or branch during
 that window may be missed. The rule is about the file itself: an unreadable `.tmp` beside a good file is
-ignored.
+ignored. A failed read of `active.json` keeps what this session last saw of the quiz; in another session
+(after `/clear` or `/resume`) it counts as no quiz.
 A pending entry records when it was last skipped (`skippedAt`); queue files written before that load as
 they are.
 `lastSeen` is keyed `<repo root>::<branch>` (`::HEAD` when detached). `seenAt` maps each repo root to its

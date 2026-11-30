@@ -88,7 +88,7 @@ const ACTIVE_FILE: StoreFile<ActiveFile> = {
 }
 
 const unreadableNotice = (reason: string) =>
-  `after-build-quiz: could not read active.json (${reason}); not using or overwriting it this session`
+  `after-build-quiz: could not read active.json (${reason}); not using or overwriting it until it can be read`
 
 // Reading only, for the status line: a plain path is enough, and nothing is ever written,
 // not even the copy aside.

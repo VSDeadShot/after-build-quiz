@@ -41,7 +41,7 @@ describe('an unreadable queue.json is never used or overwritten, even with a val
     // the reason in brackets is the engine's wording for the failed read, not ours
     expect(shown(w).length).toBe(1)
     expect(shown(w)[0]!.startsWith('after-build-quiz: could not read queue.json (')).toBe(true)
-    expect(shown(w)[0]!.endsWith('); using an empty queue and not overwriting it this session')).toBe(true)
+    expect(shown(w)[0]!.endsWith('); using an empty queue and not overwriting it until it can be read')).toBe(true)
     expect(w.statuses).toEqual([])
   })
 

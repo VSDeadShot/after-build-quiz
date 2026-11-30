@@ -619,7 +619,7 @@ describe('loadQueue / saveQueue', () => {
     expect(writes).toEqual([])
   })
 
-  const UNREADABLE = 'after-build-quiz: could not read queue.json (Error: EIO: too large); using an empty queue and not overwriting it this session'
+  const UNREADABLE = 'after-build-quiz: could not read queue.json (Error: EIO: too large); using an empty queue and not overwriting it until it can be read'
 
   test('an unreadable queue.json is not replaced by a valid .tmp copy: empty queue, not writable, the notice', async () => {
     const text = JSON.stringify(withSeq(6, [entry(), entry()]))

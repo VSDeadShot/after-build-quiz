@@ -169,7 +169,7 @@ describe('active.json: corrupt, partial and unreadable state (as queue.json)', (
 
     expect(loaded.isWritable).toBe(false)
     expect(loaded.file).toEqual(fileOf(null, 0))
-    expect(loaded.notice).toBe('after-build-quiz: could not read active.json (Error: EIO); not using or overwriting it this session')
+    expect(loaded.notice).toBe('after-build-quiz: could not read active.json (Error: EIO); not using or overwriting it until it can be read')
     expect(updated).toEqual({ quiz: null, isChanged: false, isSaved: false, notice: loaded.notice, isUnreadable: true })
     expect(fs.writes).toEqual([])
   })
@@ -246,7 +246,7 @@ describe('peekActive: the status line only reads', () => {
     fs.makeUnreadable(ACTIVE)
     expect(await peekActive(fs.io, DATA)).toEqual({
       quiz: null,
-      notice: 'after-build-quiz: could not read active.json (Error: EIO); not using or overwriting it this session',
+      notice: 'after-build-quiz: could not read active.json (Error: EIO); not using or overwriting it until it can be read',
       isUnreadable: true,
     })
     expect(fs.writes).toEqual([])

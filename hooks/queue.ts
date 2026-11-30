@@ -243,7 +243,7 @@ type QueueLoad = { queue: Queue; notice?: string; isWritable: boolean }
 const unreadable = (reason: string): QueueLoad => ({
   queue: emptyQueue(),
   isWritable: false,
-  notice: `after-build-quiz: could not read queue.json (${reason}); using an empty queue and not overwriting it this session`,
+  notice: `after-build-quiz: could not read queue.json (${reason}); using an empty queue and not overwriting it until it can be read`,
 })
 
 // Loading to change the queue: a corrupt queue.json is copied aside, so only a data folder checked to
