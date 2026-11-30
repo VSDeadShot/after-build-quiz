@@ -194,6 +194,7 @@ describe('resumesQuiz: which /quiz arguments resume a paused quiz', () => {
     ['', true], ['   ', true], ['send', true], ['the delay doubles.', true],
     ['skip', false], ['stats', false], [' skip ', false],
     ['skip it for now', true], ['stats are averaged', true], ['calibrate', true],
+    ['Skip', false], ['STATS', false], [' SKIP\n', false], ['Send', true], ['SKIP it', true], ['Calibrate', true],
   ] as const) {
     test(`${JSON.stringify(args)} → ${expected ? 'resumes' : 'does not resume'}`, () => {
       expect(resumesQuiz(args, false)).toBe(expected)
@@ -202,6 +203,7 @@ describe('resumesQuiz: which /quiz arguments resume a paused quiz', () => {
 
   test('calibrate is a subcommand only with devMode on: then it does not resume', () => {
     expect(resumesQuiz('calibrate', true)).toBe(false)
+    expect(resumesQuiz('Calibrate', true)).toBe(false)
     expect(resumesQuiz('calibrate the grader', true)).toBe(true)
   })
 })

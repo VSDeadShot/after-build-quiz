@@ -48,14 +48,16 @@ Claude Code update.
    - `/quiz stats` — see 10.
    - `/quiz calibrate` — with `devMode` on only: the grader calibration (see Acceptance tests).
    `skip`, `send`, `stats` and (with `devMode` on) `calibrate` are subcommands only when they are the
-   entire argument. A multi-line answer uses Ctrl+J for each new line (Shift+Enter sends; see Known limits).
+   entire argument, in any case. A multi-line answer uses Ctrl+J for each new line (Shift+Enter sends; see Known limits).
    **Cut-off check** (local; no model call): a single-line answer that looks cut off is held as a draft in
-   `active.json` instead of being graded. Nothing is graded or revealed; a notice shows the draft and offers
-   `/quiz <more>` and `/quiz send`. Any answer looks cut off when it ends in `,`, `:` or `-`, leaves a
-   bracket or backtick open, or ends in a connector word from a fixed list ("and", "or", "but", "because",
-   "so", "which", "that", "to", …). WHY and EXPLAIN answers also look cut off when they do not end in `.`,
-   `!` or `?` (closing brackets, quotes or backticks may follow); CONCEPT answers, often a word or a short
-   phrase, do not. Multi-line answers are never held.
+   `active.json` instead of being graded. Nothing is graded or revealed; a placed row (see 8) shows the draft
+   and offers `/quiz <more>` and `/quiz send`. Any answer looks cut off when it ends in `,`, `;`, `:` or `-`,
+   leaves a bracket or backtick open (a bracket inside closed backticks is not open), or ends in a connector
+   word ("and", "or", "but", "because", "so", "which", "that", "to", "the", "a", "an", "if", "when", "while",
+   "since", "unless", "than", "is", "are", "nor"). WHY and EXPLAIN answers also look cut off when they do not
+   end in `.`, `!` or `?` (closing brackets, quotes or backticks may follow); CONCEPT answers, often a word or
+   a short phrase, do not. Multi-line answers are never held, nor is one that is exactly "I don't know" or a
+   like phrase (see 6; the space around it is ignored, punctuation is not).
 5. **Questions.** Exactly 3, one at a time, in this order, each waiting for an answer:
    - WHY — a decision visible in the diff, interview-style
    - CONCEPT — the CS fundamental behind the change, grounded in this code
@@ -137,9 +139,10 @@ Claude Code update.
    resumed.
 8. **Main-model isolation.** The main model never sees answers, questions, grades, gaps or key points. The
    quiz runs without a model turn; quiz content, including an echo of the user's answer, reaches the user
-   only as transcript notices the model never reads. `/quiz` masks its own arguments at `command.run`
-   before the command runs (to an empty string), so no stored row or prompt-history line holds the answer,
-   and it answers with no `text` or `context`.
+   only as placed rows, which the model never reads and no transcript file stores. No notice, on screen or
+   in the debug log, carries quiz content. A row that cannot be drawn is dropped, never shown later.
+   `/quiz` masks its own arguments at `command.run` before the command runs (to an empty string), so no
+   stored row or prompt-history line holds the answer, and it answers with no `text` or `context`.
 9. **Log.** Each attempt, graded or ungraded, appends {v, id, date, repo, repoName, commit, subject,
    qtype, concept, question, answer, score, gap, codeRefs} to `<dataDir>/log/YYYY-MM.jsonl`; `v` is 1;
    `qtype` is `why`, `concept` or `explain`; `concept` is the question's tag (null if it has none);

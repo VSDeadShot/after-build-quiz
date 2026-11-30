@@ -1,4 +1,5 @@
 import type { ActiveQuiz, Change } from './active.ts'
+import { parseArgs } from './args.ts'
 import { statusText } from './queue.ts'
 import type { Queue } from './queue.ts'
 
@@ -56,11 +57,10 @@ export const resume = (quiz: ActiveQuiz, sessionId: string): ActiveQuiz =>
   !quiz.isPaused && quiz.sessionId === sessionId ? quiz : { ...quiz, sessionId, isPaused: false, pausedAt: null }
 
 // Which `/quiz` arguments resume a paused quiz: none, `send` and an answer do; `skip` ends it and
-// `stats` (and `calibrate` with devMode on) leave it paused. A subcommand is one only when it is the
-// whole argument (SPEC 4).
+// `stats` (and `calibrate` with devMode on) leave it paused.
 export const resumesQuiz = (args: string, devMode: boolean): boolean => {
-  const word = args.trim()
-  return !(word === 'skip' || word === 'stats' || (devMode && word === 'calibrate'))
+  const { kind } = parseArgs(args, devMode)
+  return kind === 'bare' || kind === 'send' || kind === 'answer'
 }
 
 export const PAUSED_STATUS = 'quiz paused · /quiz to resume'

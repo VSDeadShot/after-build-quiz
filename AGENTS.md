@@ -24,8 +24,9 @@ work.
 - The plugin never gates: no hook denies, drops, rewrites or delays a tool call or prompt. Observing hooks
   pass the event on first and carry a `.catch` that passes it through. The only rewrite allowed is `/quiz`
   masking its own arguments at `command.run`.
-- Quiz content reaches the user only through system notices. Never put questions, key points, gaps or
-  answers in a command's `text` or `context`, or in a user-role row.
+- Quiz content reaches the user only through placed rows (`$.ui.place`, drawn by `hooks/rows.tsx`), never
+  through `$.ui.log`, on screen or in the debug log. Never put questions, key points, gaps or answers in a
+  command's `text` or `context`, or in a user-role row.
 - Grading prompts must not be softened to raise scores. Any change to the grader prompt, rubric or model
   requires a calibration run, with results reported before commit.
 - `after-build-quiz-proposal.md` is a private working doc: gitignored, never committed.
@@ -53,5 +54,6 @@ work.
 
 ## Layout
 hooks/register.ts (wiring) · git.ts · detect.ts · sweep.ts · queue.ts · context.ts · active.ts (the quiz in
-progress: active.json) · quiz.ts (generation, grading, notices) · pause.ts · log.ts · stats.ts · calibrate.ts ·
+progress: active.json) · quiz.ts (generation, grading) · args.ts (what follows /quiz) · cutoff.ts (the cut-off
+check) · rows.tsx (placed rows: the only channel for quiz content) · pause.ts · log.ts · stats.ts · calibrate.ts ·
 paths.ts · line.ts (one step at a time) · store.ts (load/save shared by queue.json and active.json) · types/index.d.ts · tests/ · tests/calibration/
