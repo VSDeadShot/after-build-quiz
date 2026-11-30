@@ -3,12 +3,14 @@ import type { EngineInterface, Register } from 'claude-code'
 import { peekActive, updateActive } from './active.ts'
 import { detectCommits, parseCommit } from './detect.ts'
 import type { DetectInput } from './detect.ts'
+import { makeLine } from './line.ts'
+import type { Line } from './line.ts'
 import { checkDataDir, resolveDataDir, safeDataDirOf } from './paths.ts'
 import type { DataDirVerdict, SafeDataDir } from './paths.ts'
 import { isPausingPrompt, pauseIfLive, statusLine, viewOf } from './pause.ts'
 import type { QuizView } from './pause.ts'
 import { peekQueue } from './queue.ts'
-import type { QueueIO } from './queue.ts'
+import type { Queue, QueueIO } from './queue.ts'
 import { readSettings } from './settings.ts'
 import type { Settings } from './settings.ts'
 import { sweepRepos } from './sweep.ts'
@@ -23,11 +25,12 @@ import { sweepRepos } from './sweep.ts'
 type State = {
   settings: Settings
   trackedCwd: string | undefined
-  detections: Promise<void> // one at a time: no in-process races on the queue file
+  line: Line // one step at a time: no in-process races on queue.json or active.json
   dataDirVerdict: DataDirVerdict | undefined
   shownOnce: Set<string>
-  // How this session sees the quiz in active.json: read at session start, then kept in step by the
-  // pause below (and by /quiz). Only 'live' makes a prompt or a session end touch the file.
+  // How this session sees the quiz in active.json: read at session start and again after a commit or a
+  // sweep (another session may have changed it), and kept in step by the pause below (and by /quiz).
+  // Only 'live' makes a prompt or a session end touch the file.
   quiz: QuizView
 }
 
@@ -101,7 +104,7 @@ async function detectAfter($: EngineInterface, state: State, input: Omit<DetectI
       queueCap: state.settings.queueCap,
     }, { ...input, now: await isoNow($) })
     if (outcome.notice !== undefined) noticeOnce($, state, 'queue', outcome.notice)
-    if (outcome.queue !== undefined) $.ui.status(statusLine(outcome.queue, state.quiz))
+    if (outcome.queue !== undefined) await refreshStatus($, state, dataDir, outcome.queue)
   } catch (error) {
     debug($, `commit detection failed: ${oneLine(error)}`)
   }
@@ -123,7 +126,7 @@ async function sweepAfter($: EngineInterface, state: State, sessionCwd: string) 
     }, { sessionCwd, now: await isoNow($) })
     for (const error of outcome.errors) debug($, `sweep: ${error}`)
     if (outcome.notice !== undefined) noticeOnce($, state, 'queue', outcome.notice)
-    if (outcome.queue !== undefined) $.ui.status(statusLine(outcome.queue, state.quiz))
+    if (outcome.queue !== undefined) await refreshStatus($, state, dataDir, outcome.queue)
   } catch (error) {
     debug($, `sweep failed: ${oneLine(error)}`)
   }
@@ -162,21 +165,29 @@ async function watch<R>($: EngineInterface, state: State, command: string, isBac
   }
   const ran = await run()
   $.clock.after(0, () => {
-    state.detections = state.detections.then(() => detectAfter($, state, before)).catch(() => {})
+    void state.line(() => detectAfter($, state, before))
   })
   return ran
 }
 
-// How this session sees the quiz in active.json. Reading only; a failure reads as no quiz.
-async function readQuizView($: EngineInterface, state: State, dataDir: string): Promise<QuizView> {
+// How this session sees the quiz in active.json. Reading only; undefined when it could not be read.
+async function readQuizView($: EngineInterface, state: State, dataDir: string): Promise<QuizView | undefined> {
   try {
     const peeked = await peekActive(ioOf($), dataDir)
     if (peeked.notice !== undefined) noticeOnce($, state, 'active-read', peeked.notice)
-    return viewOf(peeked.quiz, await $.session.id())
+    return peeked.isUnreadable === true ? undefined : viewOf(peeked.quiz, await $.session.id())
   } catch (error) {
     debug($, `active quiz not read: ${oneLine(error)}`)
-    return 'none'
+    return undefined
   }
+}
+
+// After a commit or a sweep, on the line: the quiz as it is now. A failed read keeps the view this
+// session had: reading it as no quiz would stop a running quiz from pausing.
+async function refreshStatus($: EngineInterface, state: State, dataDir: string, queue: Queue) {
+  const view = await readQuizView($, state, dataDir)
+  if (view !== undefined) state.quiz = view
+  $.ui.status(statusLine(queue, state.quiz))
 }
 
 // The status line reads the queue file and active.json only: no git, no model, no writes.
@@ -185,7 +196,7 @@ async function showStatus($: EngineInterface, state: State) {
     const dataDir = await dataDirOf($, state)
     const loaded = await peekQueue(ioOf($), dataDir)
     if (loaded.notice !== undefined) noticeOnce($, state, 'queue', loaded.notice)
-    state.quiz = await readQuizView($, state, dataDir)
+    state.quiz = (await readQuizView($, state, dataDir)) ?? 'none'
     $.ui.status(statusLine(loaded.queue, state.quiz))
   } catch (error) {
     debug($, `status line not set: ${oneLine(error)}`)
@@ -196,7 +207,7 @@ export const register: Register = (on, options) => {
   const state: State = {
     settings: readSettings(options),
     trackedCwd: undefined,
-    detections: Promise.resolve(),
+    line: makeLine(),
     dataDirVerdict: undefined,
     shownOnce: new Set(),
     quiz: 'none',
@@ -216,13 +227,13 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   // The status from the queue file first; the catch-up sweep after, on a timer,
-  // in the same one-at-a-time line as commit detections.
+  // on the same one-at-a-time line as commit detections.
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await showStatus($, state)
     const sessionCwd = e.cwd
     $.clock.after(0, () => {
-      state.detections = state.detections.then(() => sweepAfter($, state, sessionCwd)).catch(() => {})
+      void state.line(() => sweepAfter($, state, sessionCwd))
     })
     return started
   }).catch(($, e, next) => next(e))
@@ -235,7 +246,7 @@ export const register: Register = (on, options) => {
     try {
       if (state.quiz === 'live' && entered.drop === undefined && isPausingPrompt(e)) {
         $.clock.after(0, () => {
-          state.detections = state.detections.then(() => pauseQuiz($, state)).catch(() => {})
+          void state.line(() => pauseQuiz($, state))
         })
       }
     } catch {
@@ -250,8 +261,7 @@ export const register: Register = (on, options) => {
     const ended = await next(e)
     try {
       if (state.quiz === 'live') {
-        state.detections = state.detections.then(() => pauseQuiz($, state, e.sessionId)).catch(() => {})
-        await state.detections
+        await state.line(() => pauseQuiz($, state, e.sessionId))
       }
     } catch {
       // the session has ended: nothing here may change that

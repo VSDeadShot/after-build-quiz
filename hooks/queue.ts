@@ -298,7 +298,7 @@ export type QueueUpdate = { queue: Queue; isChanged: boolean; isSaved: boolean; 
 // Load, change, save (for /quiz skip and a finished quiz). Nothing is written when queue.json cannot be
 // written (unreadable, or corrupt and not copied aside), when the change throws, or when it gives back the
 // queue it was handed. `queue` is the queue as it now stands on disk. Never throws.
-// No chain of its own: callers run it on register's one-at-a-time line (state.detections), with commit
+// No chain of its own: callers run it on register's one-at-a-time line (state.line), with commit
 // detection and the sweep, so the session's queue writes never race each other.
 export const updateQueue = async (
   io: QueueIO, dataDir: SafeDataDir, now: string, change: QueueChange,
@@ -321,6 +321,28 @@ export const updateQueue = async (
     return told({ queue: saved.isSaved ? saved.queue : loaded.queue, isChanged: true, isSaved: saved.isSaved })
   } catch {
     return { queue: emptyQueue(), isChanged: false, isSaved: false }
+  }
+}
+
+export type Taken = { queue: Queue; entry?: QueueEntry; notice?: string }
+
+// /quiz's pick: load, selectNext, save when selecting expired something. The pick stands even if that
+// save fails (the missing ones expire again next time). `queue` is the queue as it now stands on disk.
+// Nothing is taken from a queue.json that cannot be written. Runs on the line, as updateQueue. Never throws.
+export const takeNext = async (
+  io: QueueIO, dataDir: SafeDataDir, now: string, check: { run: Run; exists: Exists },
+): Promise<Taken> => {
+  try {
+    const loaded = await loadQueue(io, dataDir, now)
+    const told = (taken: Taken): Taken => (loaded.notice === undefined ? taken : { ...taken, notice: loaded.notice })
+    if (!loaded.isWritable) return told({ queue: loaded.queue })
+
+    const picked = await selectNext(loaded.queue, check, now)
+    const saved = picked.queue === loaded.queue ? undefined : await saveQueue(io, dataDir, picked.queue)
+    const queue = saved?.isSaved === true ? saved.queue : loaded.queue
+    return told(picked.entry === undefined ? { queue } : { queue, entry: picked.entry })
+  } catch {
+    return { queue: emptyQueue() }
   }
 }
 

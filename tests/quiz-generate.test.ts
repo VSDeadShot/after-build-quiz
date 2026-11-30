@@ -3,8 +3,8 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { ActiveQuestion } from '../hooks/active.ts'
 import type { ContextPack } from '../hooks/context.ts'
 import { safeDataDirOf } from '../hooks/paths.ts'
-import { emptyQueue, loadQueue, saveQueue } from '../hooks/queue.ts'
-import type { QueueEntry } from '../hooks/queue.ts'
+import { emptyQueue, enqueue, loadQueue, saveQueue, updateQueue } from '../hooks/queue.ts'
+import type { QueueChange, QueueEntry } from '../hooks/queue.ts'
 import {
   CONCEPT_TAGS, PACK_CLOSE, PACK_OPEN, SHARED_SYSTEM, checkQuestions, generateQuestions, generationRequest, prepareQuiz,
 } from '../hooks/quiz.ts'
@@ -395,19 +395,20 @@ describe('prepareQuiz: the context pack, generation, and expiry', () => {
     if (options.unreadable === true) fs.makeUnreadable(QUEUE)
     const before = fs.store.get(QUEUE)
     const writesBefore = fs.writes.length
-    const touched: string[] = []
-    const io = {
-      read: (path: string) => { touched.push(path); return fs.io.read(path) },
-      write: (path: string, text: string) => { touched.push(path); return fs.io.write(path, text) },
-      exists: (path: string) => { touched.push(path); return fs.io.exists(path) },
+    // the update prepareQuiz is handed: the real one, and every change it is asked for
+    const changes: QueueChange[] = []
+    const update: QuizDeps['updateQueue'] = change => {
+      changes.push(change)
+      return updateQueue(fs.io, DATA, NOW, change)
     }
-    const prepare = (...script: Step[]) => {
+    const prepareWith = (updater: QuizDeps['updateQueue'], ...script: Step[]) => {
       const model = fakeModel(...script)
-      const deps: QuizDeps = { run: git.run, io, dataDir: DATA, now: NOW, model: MODEL, complete: model.complete }
+      const deps: QuizDeps = { run: git.run, now: NOW, model: MODEL, complete: model.complete, updateQueue: updater }
       return { model, result: prepareQuiz(deps, entry) }
     }
+    const prepare = (...script: Step[]) => prepareWith(update, ...script)
     return {
-      fs, git, entry, before, touched, prepare,
+      fs, git, entry, before, changes, update, prepare, prepareWith,
       newWrites: () => fs.writes.slice(writesBefore),
       isUntouched: () => fs.store.get(QUEUE) === before && fs.writes.length === writesBefore,
     }
@@ -488,11 +489,11 @@ describe('prepareQuiz: the context pack, generation, and expiry', () => {
     const world = await setup()
     const model = fakeModel()
     const missing = await prepareQuiz(
-      { run: world.git.run, io: world.fs.io, dataDir: DATA, now: NOW, model: MODEL, complete: model.complete },
+      { run: world.git.run, now: NOW, model: MODEL, complete: model.complete, updateQueue: world.update },
       { ...world.entry, hash: 'f'.repeat(40) },
     )
     expect(missing.kind === 'unavailable' && missing.reason.startsWith('pack')).toBe(true)
-    expect(model.requests.length).toBe(0)
+    expect([model.requests.length, world.changes.length]).toEqual([0, 0])
     expect(world.isUntouched()).toBe(true)
   })
 
@@ -505,18 +506,115 @@ describe('prepareQuiz: the context pack, generation, and expiry', () => {
     expect(prepared.kind === 'ungrounded' && codes(prepared.reasons)).toContain('code-ref')
   })
 
-  test('every file it touches is in the data folder', async () => {
+  test('the expiry goes only through the update it was handed: one change, asked for after both calls; no file touched by itself', async () => {
     const world = await setup()
-    await world.prepare(answered(INVALID), answered(INVALID)).result
-    expect(world.touched.length > 0).toBe(true)
-    for (const path of world.touched) expect([path, path.startsWith(`${DATA}/`)]).toEqual([path, true])
+    const asked: { change: QueueChange; calls: number }[] = []
+    let callsSoFar = () => 0
+    const { model, result } = world.prepareWith(async change => {
+      asked.push({ change, calls: callsSoFar() })
+      return { queue: emptyQueue(), isChanged: true, isSaved: true }
+    }, answered(INVALID), answered(INVALID))
+    callsSoFar = () => model.requests.length
+
+    const prepared = await result
+
+    expect(prepared.kind === 'ungrounded' && prepared.isExpired).toBe(true)
+    expect(asked.map(one => one.calls)).toEqual([2])
+    expect(world.isUntouched()).toBe(true)
+    // the change expires this commit alone, in whatever queue it is applied to
+    const other: QueueEntry = { ...world.entry, hash: 'e'.repeat(40) }
+    const after = asked[0]!.change({ ...emptyQueue(), pending: [other, world.entry] })
+    expect(after.pending).toEqual([other])
+    expect(after.expired.map(one => [one.hash, one.reason, one.expiredAt])).toEqual([[world.entry.hash, 'ungrounded', NOW]])
   })
 
-  test('types: prepareQuiz takes a SafeDataDir, and ready questions are ActiveQuestion[]', () => {
-    const fs = memoryFs()
-    // @ts-expect-error a plain string is not a SafeDataDir
-    const wrong: QuizDeps = { run: fakeGit().run, io: fs.io, dataDir: 'C:/data', now: NOW, model: MODEL, complete: fakeModel().complete }
-    void wrong
+  test('only two failed tries ask for an update: never a ready, unparseable or unanswered generation', async () => {
+    const scripts: [string, Step[]][] = [
+      ['ready', [answered(reply())]],
+      ['ready at the second try', [answered(INVALID), answered(reply())]],
+      ['refused twice', [answered(REFUSAL), answered(REFUSAL)]],
+      ['refused, then a failed try', [answered(REFUSAL), answered(INVALID)]],
+      ['a failed try, then refused', [answered(INVALID), answered(REFUSAL)]],
+      ['an API error', [apiError()]],
+      ['a failed try, then an API error', [answered(INVALID), apiError()]],
+      ['an empty reply', [emptyReply()]],
+      ['a timeout', [aborted()]],
+    ]
+    for (const [name, script] of scripts) {
+      const world = await setup()
+      const { kind } = await world.prepare(...script).result
+      expect([name, kind === 'ungrounded', world.changes.length]).toEqual([name, false, 0])
+    }
+  })
+
+  test('with the update on a line of steps: generation does not wait for a step already running, only the expiry does; a commit queued by that step is kept', async () => {
+    const world = await setup()
+    let tail: Promise<unknown> = Promise.resolve()
+    const onLine = <T>(step: () => Promise<T>): Promise<T> => {
+      const ran = tail.then(step)
+      tail = ran
+      return ran
+    }
+    const queuedMeanwhile: QueueEntry = { ...world.entry, hash: 'd'.repeat(40), committedAt: '2026-11-21T07:30:00Z' }
+    let open!: () => void
+    const gate = new Promise<void>(resolve => { open = resolve })
+    const running = onLine(async () => {
+      await gate
+      await updateQueue(world.fs.io, DATA, NOW, queue => enqueue(queue, queuedMeanwhile, { isAmend: false, cap: 10, now: NOW }))
+    })
+    let isDone = false
+    const { model, result } = world.prepareWith(
+      change => onLine(() => updateQueue(world.fs.io, DATA, NOW, change)), answered(INVALID), answered(INVALID),
+    )
+    void result.then(() => { isDone = true })
+
+    for (let i = 0; i < 500; i++) await Promise.resolve()
+    expect([model.requests.length, isDone, world.isUntouched()]).toEqual([2, false, true])
+
+    open()
+    await running
+    const prepared = await result
+    expect(prepared.kind === 'ungrounded' && prepared.isExpired).toBe(true)
+    const { queue } = await loadQueue(world.fs.io, DATA, NOW)
+    expect(queue.pending).toEqual([queuedMeanwhile])
+    expect(queue.expired.map(one => one.hash)).toEqual([world.entry.hash])
+  })
+
+  test('a commit that left pending during generation: ungrounded, but nothing expired and nothing written', async () => {
+    const world = await setup()
+    await saveQueue(world.fs.io, DATA, emptyQueue())
+    const writes = world.newWrites().length
+    const prepared = await world.prepare(answered(INVALID), answered(INVALID)).result
+    expect(prepared.kind === 'ungrounded' && prepared.isExpired).toBe(false)
+    expect([world.changes.length, world.newWrites().length]).toEqual([1, writes])
+  })
+
+  for (const [name, updater] of [
+    ['gives nothing back (its step on the line failed)', async () => undefined],
+    ['rejects', async () => { throw new Error('CANARY-ERR') }],
+    ['throws', () => { throw new Error('CANARY-ERR') }],
+  ] as [string, QuizDeps['updateQueue']][]) {
+    test(`an update that ${name}: asked once, still ungrounded, not expired, nothing thrown, no notice`, async () => {
+      const world = await setup()
+      let asked = 0
+      const { result } = world.prepareWith(change => { asked++; return updater(change) }, answered(INVALID), answered(INVALID))
+      const prepared = await result
+      expect(asked).toBe(1)
+      expect(prepared.kind === 'ungrounded' && [prepared.isExpired, prepared.notice, codes(prepared.reasons)]).toEqual([false, undefined, ['code-ref']])
+      expect(JSON.stringify(prepared)).not.toContain('CANARY-ERR')
+    })
+  }
+
+  test('types: prepareQuiz has no file access of its own, and ready questions are ActiveQuestion[]', () => {
+    const base = { run: fakeGit().run, now: NOW, model: MODEL, complete: fakeModel().complete, updateQueue: async () => undefined }
+    const right: QuizDeps = base
+    // @ts-expect-error no io: the queue is reached only through updateQueue
+    const withIo: QuizDeps = { ...base, io: memoryFs().io }
+    // @ts-expect-error no dataDir either
+    const withDir: QuizDeps = { ...base, dataDir: DATA }
+    void right
+    void withIo
+    void withDir
     const take = (prepared: Prepared): ActiveQuestion[] => (prepared.kind === 'ready' ? prepared.questions : [])
     void take
   })

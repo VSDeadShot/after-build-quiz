@@ -101,7 +101,7 @@ describe('without a quiz to protect, the cap works as before', () => {
     })
   }
 
-  test('corrupt active.json: the commit is still queued, nothing is copied aside, written or shown', async ($, on) => {
+  test('corrupt active.json: the commit is still queued, nothing is copied aside or written; one notice', async ($, on) => {
     const repo = makeRepo('C:/work/foo')
     const w = world(on, [repo], { onTool: () => { commit(repo) } })
     await setUp(w, repo, 10, undefined)
@@ -113,10 +113,12 @@ describe('without a quiz to protect, the cap works as before', () => {
     expect(queueOf(w).expired.map(e => e.hash)).toEqual([HASH])
     expect(w.fs.store.get(ACTIVE)).toBe('{ broken')
     expect(activePaths([...w.fs.store.keys()])).toEqual([ACTIVE])
-    expect(w.logs.filter(log => log.to !== 'debug')).toEqual([])
+    expect(w.logs.filter(log => log.to !== 'debug').map(log => log.text)).toEqual([
+      'after-build-quiz: active.json is corrupt; it will be copied aside at the next /quiz',
+    ])
   })
 
-  test('unreadable active.json: the commit is still queued, nothing is written beside the queue', async ($, on) => {
+  test('unreadable active.json: the commit is still queued, nothing is written beside the queue; one notice', async ($, on) => {
     const repo = makeRepo('C:/work/foo')
     const w = world(on, [repo], { onTool: () => { commit(repo) } })
     await setUp(w, repo, 10, PAUSED)
@@ -127,12 +129,14 @@ describe('without a quiz to protect, the cap works as before', () => {
     expect(queueOf(w).pending.length).toBe(10)
     expect(queueOf(w).expired.map(e => e.hash)).toEqual([HASH])
     expect(activePaths(w.fs.writes)).toEqual([])
-    expect(w.logs.filter(log => log.to !== 'debug')).toEqual([])
+    const told = w.logs.filter(log => log.to !== 'debug')
+    expect(told.length).toBe(1)
+    expect(told[0]!.text.startsWith('after-build-quiz: could not read active.json (')).toBe(true)
   })
 })
 
-describe('active.json is read only when the cap could evict', () => {
-  test('a queue below the cap: a commit is queued without touching active.json', async ($, on) => {
+describe('active.json is read after a commit, never written', () => {
+  test('a queue below the cap: active.json is read for the status line, never written', async ($, on) => {
     const repo = makeRepo('C:/work/foo')
     const w = world(on, [repo], { onTool: () => { commit(repo) } })
     await setUp(w, repo, 3, PAUSED)
@@ -140,7 +144,9 @@ describe('active.json is read only when the cap could evict', () => {
     await commitWithBash($, w)
 
     expect(queueOf(w).pending.length).toBe(4)
-    expect(activePaths(w.touched)).toEqual([])
+    expect(activePaths(w.touched).length > 0).toBe(true)
+    expect(activePaths(w.fs.writes)).toEqual([])
+    expect(w.fs.store.get(ACTIVE)).toBe(fileText(PAUSED))
   })
 
   test('a full queue: active.json is read (and its .tmp), never written', async ($, on) => {

@@ -90,20 +90,20 @@ const unreadableNotice = (reason: string) =>
   `after-build-quiz: could not read active.json (${reason}); not using or overwriting it this session`
 
 // Reading only, for the status line: a plain path is enough, and nothing is ever written,
-// not even the copy aside.
+// not even the copy aside. `isUnreadable` tells a file that could not be read from one with no quiz.
 export const peekActive = async (
   io: StoreIO, dataDir: string,
-): Promise<{ quiz: ActiveQuiz | null; notice?: string }> => {
+): Promise<{ quiz: ActiveQuiz | null; notice?: string; isUnreadable?: true }> => {
   try {
     const peeked = await peekStore(io, dataDir, ACTIVE_FILE)
-    if (peeked.kind === 'unreadable') return { quiz: null, notice: unreadableNotice(peeked.reason) }
+    if (peeked.kind === 'unreadable') return { quiz: null, notice: unreadableNotice(peeked.reason), isUnreadable: true }
     if (peeked.kind === 'found') return { quiz: peeked.value.quiz }
     if (peeked.kind === 'corrupt') {
       return { quiz: null, notice: 'after-build-quiz: active.json is corrupt; it will be copied aside at the next /quiz' }
     }
     return { quiz: null }
   } catch {
-    return { quiz: null }
+    return { quiz: null, isUnreadable: true }
   }
 }
 

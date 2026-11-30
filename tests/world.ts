@@ -41,6 +41,7 @@ export const world = (
   let toolRuns = 0
   let endRuns = 0
   let isGitBroken = false
+  let gitHold: Promise<void> | undefined // while set, looking a repo up waits for it
   let isCwdBroken = false
   let isFsBroken = false
   let isSessionIdBroken = false
@@ -64,6 +65,7 @@ export const world = (
   on('process.run', async ($, e) => {
     order.push('git')
     if (isGitBroken) throw new Error('spawn git ENOENT')
+    if (gitHold !== undefined && e.argv.includes('--show-toplevel')) await gitHold
     return { value: await git.run(e.argv, e.init) }
   })
   on('fs.exists', async ($, e) => { fsCall(e.path); return { value: DIRS.has(slash(e.path)) || (await fs.io.exists(slash(e.path))) } })
@@ -100,6 +102,12 @@ export const world = (
     toolRuns: () => toolRuns,
     endRuns: () => endRuns,
     breakGit: () => { isGitBroken = true },
+    // the next commit detection or sweep stops mid-step until the function given back is called
+    holdRepoLookup: () => {
+      let release!: () => void
+      gitHold = new Promise<void>(resolve => { release = resolve })
+      return release
+    },
     breakCwd: () => { isCwdBroken = true },
     breakFs: () => { isFsBroken = true },
     breakSessionId: () => { isSessionIdBroken = true },

@@ -8,9 +8,8 @@ import { buildContextPack } from './context.ts'
 import type { ContextPack } from './context.ts'
 import type { Run } from './git.ts'
 import type { Attempt, QType } from './log.ts'
-import type { SafeDataDir } from './paths.ts'
-import { expireUngrounded, updateQueue } from './queue.ts'
-import type { QueueEntry, QueueIO } from './queue.ts'
+import { expireUngrounded } from './queue.ts'
+import type { QueueChange, QueueEntry, QueueUpdate } from './queue.ts'
 
 // The fixed concept vocabulary (SPEC 5). WHY and EXPLAIN may use `other:<slug>`; CONCEPT may not.
 export const CONCEPT_TAGS: readonly string[] = [
@@ -49,7 +48,14 @@ export type Prepared =
   | { kind: 'ready'; questions: ActiveQuestion[] }
   | { kind: 'ungrounded'; reasons: string[]; isExpired: boolean; notice?: string }
   | { kind: 'unavailable'; reason: string }
-export type QuizDeps = { run: Run; io: QueueIO; dataDir: SafeDataDir; now: string; model: string; complete: Complete }
+// No file access of its own: `updateQueue` runs the change on the caller's line (undefined: its step failed).
+export type QuizDeps = {
+  run: Run
+  now: string
+  model: string
+  complete: Complete
+  updateQueue: (change: QueueChange) => Promise<QueueUpdate | undefined>
+}
 
 const task = (rejected: readonly string[]) => {
   const lines = [
@@ -504,11 +510,19 @@ export const toAttempt = (
   }
 }
 
+const tryUpdate = async (deps: QuizDeps, change: QueueChange): Promise<QueueUpdate | undefined> => {
+  try {
+    return await deps.updateQueue(change)
+  } catch {
+    return undefined
+  }
+}
+
 const checkNames = (reasons: readonly string[]) => [...new Set(reasons.map(reason => reason.split(':')[0]!.trim()))]
 
 // The pack from the commit object, the questions, and on a second failed try the commit's expiry
-// (reason `ungrounded`; its detail names the failed checks, never text the model wrote). Never throws;
-// writes only queue.json, and only to expire.
+// (reason `ungrounded`; its detail names the failed checks, never text the model wrote). Never throws.
+// Runs off the line: only the expiry goes on it, through `updateQueue`, and nothing else is written.
 export const prepareQuiz = async (deps: QuizDeps, entry: QueueEntry): Promise<Prepared> => {
   try {
     const built = await buildContextPack(deps.run, entry)
@@ -517,10 +531,10 @@ export const prepareQuiz = async (deps: QuizDeps, entry: QueueEntry): Promise<Pr
     if (generated.kind !== 'ungrounded') return generated
     const detail = `failed the question checks twice: ${checkNames(generated.reasons).join(', ')}`
     const commit = { repo: entry.repo, hash: entry.hash }
-    const update = await updateQueue(deps.io, deps.dataDir, deps.now, queue => expireUngrounded(queue, commit, deps.now, detail))
+    const update = await tryUpdate(deps, queue => expireUngrounded(queue, commit, deps.now, detail))
     return {
-      kind: 'ungrounded', reasons: generated.reasons, isExpired: update.isSaved,
-      ...(update.notice === undefined ? {} : { notice: update.notice }),
+      kind: 'ungrounded', reasons: generated.reasons, isExpired: update?.isSaved === true,
+      ...(update?.notice === undefined ? {} : { notice: update.notice }),
     }
   } catch {
     return { kind: 'unavailable', reason: 'error' }

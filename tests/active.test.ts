@@ -230,8 +230,24 @@ describe('peekActive: the status line only reads', () => {
     expect(await peekActive(fs.io, DATA)).toEqual({
       quiz: null,
       notice: 'after-build-quiz: could not read active.json (Error: EIO); not using or overwriting it this session',
+      isUnreadable: true,
     })
     expect(fs.writes).toEqual([])
+  })
+
+  test('unreadable is told apart from no quiz, even when the .tmp copy is good; absent, empty and corrupt files were read', async () => {
+    const withTmp = memoryFs({ [ACTIVE_TMP]: fileText(quizOf(), 2) })
+    withTmp.makeUnreadable(ACTIVE)
+    const peeked = [
+      await peekActive(withTmp.io, DATA),
+      await peekActive(brokenIo, DATA),
+      await peekActive(memoryFs().io, DATA),
+      await peekActive(memoryFs({ [ACTIVE]: fileText(null, 2) }).io, DATA),
+      await peekActive(memoryFs({ [ACTIVE]: '{ broken' }).io, DATA),
+    ]
+    expect(peeked.map(one => [one.quiz, one.isUnreadable === true])).toEqual([
+      [null, true], [null, true], [null, false], [null, false], [null, false],
+    ])
   })
 })
 

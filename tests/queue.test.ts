@@ -885,4 +885,29 @@ describe('updateQueue: load, change, save (3f2)', () => {
     const updated = await updateQueue(broken, DATA, NOW, queue => ({ ...queue, seq: queue.seq }))
     expect([updated.isChanged, updated.isSaved]).toEqual([false, false])
   })
+
+  // prepareQuiz reaches the queue only through this, so this is where its files are pinned
+  test('every file it touches (read, looked for or written) is in the data folder: queue.json, its .tmp or a corrupt copy', async () => {
+    const ASIDE = `${DATA}/queue.corrupt-2026-10-10T08-30-00-000Z.json`
+    const one = entry()
+    const expireOne = (queue: Queue) => expireUngrounded(queue, { repo: one.repo, hash: one.hash }, NOW, 'detail')
+    const cases: [string, Record<string, string>, string[]][] = [
+      ['a good file', { [MAIN]: JSON.stringify(withSeq(4, [one])) }, [TMP, MAIN]],
+      ['a newer .tmp', { [MAIN]: JSON.stringify(withSeq(4)), [TMP]: JSON.stringify(withSeq(5, [one])) }, [TMP, MAIN]],
+      ['no file, nothing to expire', {}, []],
+      ['a corrupt file', { [MAIN]: '{ broken' }, [ASIDE]],
+    ]
+    for (const [name, files, written] of cases) {
+      const { io, writes } = memoryFs(files)
+      const touched: string[] = []
+      const seen: QueueIO = {
+        read: path => { touched.push(path); return io.read(path) },
+        write: (path, text) => { touched.push(path); return io.write(path, text) },
+        exists: path => { touched.push(path); return io.exists(path) },
+      }
+      await updateQueue(seen, DATA, NOW, expireOne)
+      expect([name, touched.filter(path => ![MAIN, TMP, ASIDE].includes(path)), writes]).toEqual([name, [], written])
+      expect([name, touched.includes(MAIN), touched.includes(TMP)]).toEqual([name, true, true])
+    }
+  })
 })
