@@ -2,7 +2,7 @@
 
 A Claude Code plugin that quizzes the author on their own commits so they learn from what gets built.
 
-Built against Claude Code 2.1.332 (function-hooks plugin API, early access). Re-run `claude plugin validate`,
+Built against Claude Code 2.1.334 (function-hooks plugin API, early access). Re-run `claude plugin validate`,
 `tsc -p .`, `claude plugin test .`, the grader calibration and the live answer-isolation check after every
 Claude Code update.
 
@@ -237,6 +237,9 @@ last activity (a commit seen, first sight, or being the session repo) and ranks 
 ## Known limits (v1)
 Commits in repos never opened in Claude Code are not caught. Commits made by scripts that call git
 indirectly are caught only by the next sweep.
+If another plugin's or the organization's hook adds `sandbox` to the plugin's `$.process.run` calls, those
+calls fail on Windows, so commit detection, the session-start sweep and the data-folder check are skipped;
+the reason goes only to the debug log.
 Two Claude Code sessions writing the queue file at the same moment can lose an update: v1 serializes
 queue writes within one session only.
 Missing-commit expiry only catches pruned objects: `cat-file -e <sha>^{commit}` cannot detect commits that
