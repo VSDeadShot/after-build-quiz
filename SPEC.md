@@ -38,6 +38,9 @@ Claude Code update.
      is one); with an unsent answer (see 6), send it to the grader again, without the cut-off check.
      Otherwise start a quiz on the newest pending commit that has not been skipped; when every pending
      commit has been skipped, on the one skipped longest ago (skipped at the same moment: the newest commit).
+     While a quiz is being prepared, `/quiz` says so and starts no second one, and `/quiz skip` is refused
+     until the quiz is shown. Where no row can be shown (as under `claude -p`), `/quiz` says so and makes no
+     model call.
    - `/quiz <answer>` — grade a free-text answer to the current question, after the cut-off check below.
      With a held draft, the text is added to it on a new line and the whole answer is graded; with an
      unsent answer, the text replaces it. With no active quiz, starts one and does not grade the text.
@@ -136,7 +139,8 @@ Claude Code update.
    A grade that lands after the quiz was paused is still shown with its key points; the next question
    waits for `/quiz`. A paused quiz takes precedence over newer pending commits. An active quiz left by
    another session loads as paused (`active.json` records the session id) and is not written until it is
-   resumed.
+   resumed. A prompt the person sends while a quiz is being prepared does not stop it: the quiz is saved
+   paused, and its first question waits for `/quiz`.
 8. **Main-model isolation.** The main model never sees answers, questions, grades, gaps or key points. The
    quiz runs without a model turn; quiz content, including an echo of the user's answer, reaches the user
    only as placed rows, which the model never reads and no transcript file stores. No notice, on screen or
@@ -240,8 +244,12 @@ indirectly are caught only by the next sweep.
 If another plugin's or the organization's hook adds `sandbox` to the plugin's `$.process.run` calls, those
 calls fail on Windows, so commit detection, the session-start sweep and the data-folder check are skipped;
 the reason goes only to the debug log.
-Two Claude Code sessions writing the queue file at the same moment can lose an update: v1 serializes
-queue writes within one session only.
+Two Claude Code sessions writing `queue.json` or `active.json` in the same moment can lose an update: a
+skip mark, a finished quiz's removal from pending (the commit comes back pending) or a pause or advance.
+v1 serializes these writes within one session only.
+Two sessions in the same repo that write `queue.json` at the same moment can lose a commit detection for
+good: the other session's write moves `lastSeen` past that commit, so no sweep finds it and it is never
+quizzed.
 Missing-commit expiry only catches pruned objects: `cat-file -e <sha>^{commit}` cannot detect commits that
 were rebased away or reset, because the reflog keeps them in the object database until git prunes them, so
 those unreachable commits stay pending.

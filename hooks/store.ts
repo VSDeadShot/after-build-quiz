@@ -1,9 +1,10 @@
 import type { SafeDataDir } from './paths.ts'
 
 // Crash-safe whole-file JSON storage in the data folder, shared by queue.json and active.json. See SPEC
-// "Storage". Without rename ($.fs has none) a save writes the whole file to `<name>.json.tmp` first, then
-// to `<name>.json`, so at every moment one of them is complete; each save carries a higher `seq`, and a
-// load takes the valid copy with the higher one (a tie keeps `<name>.json`).
+// "Storage". A save writes the whole file to `<name>.json.tmp` first, then to `<name>.json` (designed before
+// $.fs.rename existed, Claude Code 2.1.334; still sound, so kept), so at every moment one of them is
+// complete; each save carries a higher `seq`, and a load takes the valid copy with the higher one (a tie
+// keeps `<name>.json`).
 //
 // Nothing here builds a notice: callers word their own. An unreadable file's reason is the file system's
 // error, never the file's text (a JSON parse error quotes its input, so it is dropped). Writes only take a

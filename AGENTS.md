@@ -54,6 +54,6 @@ work.
 
 ## Layout
 hooks/register.ts (wiring) · git.ts · detect.ts · sweep.ts · queue.ts · context.ts · active.ts (the quiz in
-progress: active.json) · quiz.ts (generation, grading) · args.ts (what follows /quiz) · cutoff.ts (the cut-off
+progress: active.json) · quiz.ts (generation, grading) · steps.ts (the /quiz steps) · args.ts (what follows /quiz) · cutoff.ts (the cut-off
 check) · rows.tsx (placed rows: the only channel for quiz content) · pause.ts · log.ts · stats.ts · calibrate.ts ·
 paths.ts · line.ts (one step at a time) · store.ts (load/save shared by queue.json and active.json) · types/index.d.ts · tests/ · tests/calibration/
