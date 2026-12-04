@@ -1,116 +1,13 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { updateActive } from '../hooks/active.ts'
-import type { ActiveFile, ActiveQuiz } from '../hooks/active.ts'
-import type { Run } from '../hooks/git.ts'
-import { makeLine } from '../hooks/line.ts'
-import type { QuizView } from '../hooks/pause.ts'
-import { emptyQueue, loadQueue, saveQueue, takeNext, updateQueue } from '../hooks/queue.ts'
-import type { Queue, QueueEntry, QueueIO } from '../hooks/queue.ts'
-import type { Prepared } from '../hooks/quiz.ts'
-import { makeSteps, NOTICES } from '../hooks/steps.ts'
-import type { StepDeps } from '../hooks/steps.ts'
-import { memoryFs } from './fake-git.ts'
-import { ACTIVE, CANARY, DRAFT, fileText, HASH, quizOf } from './quiz-fixture.ts'
-import { DATA, pendingEntry, QUEUE, SESSION } from './world.ts'
+import { NOTICES } from '../hooks/steps.ts'
+import { ACTIVE, CANARY, DRAFT, fileText, quizOf } from './quiz-fixture.ts'
+import { ANOTHER, drain, ENTRY, expectNoLeak, gateOf, harness, NOW, OTHER, QUESTIONS } from './steps-harness.ts'
+import { QUEUE, SESSION } from './world.ts'
 
 // 3i3a: the /quiz steps that start, show, resume and skip a quiz (SPEC 4, 7, 8). Every private string in the
 // fixture starts with CANARY: rows may hold questions and drafts, notices never hold any of it, and no row
 // shows a key point before an attempt.
-
-const NOW = '2026-12-02T10:00:00.000Z'
-const OTHER = 'session-two'
-const QUESTIONS = quizOf().questions
-const ENTRY: QueueEntry = { ...pendingEntry(HASH), subject: 'Add retry to the uploader' }
-const ANOTHER: QueueEntry = pendingEntry('d'.repeat(40))
-
-const gateOf = () => {
-  let open!: () => void
-  const gate = new Promise<void>(resolve => { open = resolve })
-  return { gate, open }
-}
-const drain = async () => { for (let i = 0; i < 50; i++) await Promise.resolve() }
-
-const okRun: Run = async () => ({ exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false })
-
-type Options = { pending?: QueueEntry[]; quiz?: ActiveQuiz | null }
-
-const harness = async (options: Options = {}) => {
-  const fs = memoryFs()
-  if (options.pending !== undefined) await saveQueue(fs.io, DATA, { ...emptyQueue(), pending: options.pending })
-  if (options.quiz !== undefined) fs.store.set(ACTIVE, fileText(options.quiz))
-  fs.writes.length = 0
-
-  const failing = new Set<string>()
-  const io: QueueIO = {
-    ...fs.io,
-    write: async (path, text) => {
-      if ([...failing].some(name => path.startsWith(name))) throw new Error('EACCES')
-      await fs.io.write(path, text)
-    },
-  }
-
-  const events: string[] = []
-  const rows: string[] = []
-  const notices: string[] = []
-  const views: QuizView[] = []
-  const prepared: QueueEntry[] = []
-  const control = {
-    sessionId: SESSION,
-    isPlaced: true,
-    placeThrows: false,
-    result: { kind: 'ready', questions: QUESTIONS } as Prepared,
-    gate: undefined as Promise<void> | undefined,
-    onUpdateActive: undefined as (() => void) | undefined, // runs as each active.json step begins
-  }
-  const line = makeLine()
-
-  const deps: StepDeps = {
-    line,
-    sessionId: () => control.sessionId,
-    now: () => NOW,
-    takeNext: () => {
-      events.push('takeNext')
-      return takeNext(io, DATA, NOW, { run: okRun, exists: async () => true })
-    },
-    updateQueue: change => updateQueue(io, DATA, NOW, change),
-    updateActive: change => {
-      control.onUpdateActive?.()
-      return updateActive(io, DATA, NOW, change)
-    },
-    prepare: async entry => {
-      events.push('prepare')
-      prepared.push(entry)
-      if (control.gate !== undefined) await control.gate
-      return control.result
-    },
-    show: async text => {
-      events.push('show')
-      if (control.placeThrows) throw new Error('no surface')
-      if (!control.isPlaced) return false
-      rows.push(text)
-      return true
-    },
-    notice: text => { notices.push(text) },
-    setView: view => { views.push(view) },
-  }
-  const steps = makeSteps(deps)
-  const active = (): ActiveFile | undefined => {
-    const text = fs.store.get(ACTIVE)
-    return text === undefined ? undefined : JSON.parse(text)
-  }
-  const queue = async (): Promise<Queue> => (await loadQueue(fs.io, DATA, NOW)).queue
-  const activeWrites = () => fs.writes.filter(path => path.includes('/active'))
-  const queueWrites = () => fs.writes.filter(path => path.includes('/queue'))
-  return { fs, failing, events, rows, notices, views, prepared, control, line, steps, active, queue, activeWrites, queueWrites }
-}
-
-type Harness = Awaited<ReturnType<typeof harness>>
-
-const expectNoLeak = (h: Harness) => {
-  for (const text of h.notices) expect(text.includes(CANARY)).toBe(false)
-  for (const row of h.rows) expect(row.includes('CANARY-KP')).toBe(false)
-}
 
 describe('start: bare /quiz with no quiz', () => {
   test('the newest pending commit is prepared; the quiz is saved for this session at question 1, which is shown', async () => {

@@ -39,12 +39,21 @@ Claude Code update.
      Otherwise start a quiz on the newest pending commit that has not been skipped; when every pending
      commit has been skipped, on the one skipped longest ago (skipped at the same moment: the newest commit).
      While a quiz is being prepared, `/quiz` says so and starts no second one, and `/quiz skip` is refused
-     until the quiz is shown. Where no row can be shown (as under `claude -p`), `/quiz` says so and makes no
-     model call.
+     until the quiz is shown. While an answer is being graded, `/quiz` and `/quiz send` say so and send
+     nothing. Where no row can be shown (as under `claude -p`), `/quiz` says so and makes no model call.
    - `/quiz <answer>` — grade a free-text answer to the current question, after the cut-off check below.
      With a held draft, the text is added to it on a new line and the whole answer is graded; with an
      unsent answer, the text replaces it. With no active quiz, starts one and does not grade the text.
-   - `/quiz send` — grade the held draft as it is (with no draft held, a notice says so).
+     The answer is echoed in a row first (see 8); where no row can be shown it is neither saved nor
+     graded, and a notice says to retype it. While a quiz is being prepared or another answer is being
+     graded, it is refused: echoed, not graded, nothing written. An answer typed in a session whose view is
+     stale (the quiz this session last showed has since been moved on, finished or replaced in another
+     session) is refused and echoed: it is never graded against another question and starts no quiz. A
+     session that has shown no question since it started (a new process, a restart, `--continue`) never
+     grades the answer it is first sent: it shows the current question as `/quiz` does (an unsent answer
+     is not sent), echoes the text, and a notice asks for the answer again.
+   - `/quiz send` — grade the held draft as it is; with an unsent answer, send it again; with neither held,
+     a notice says so. On a stale view it is refused, as an answer is.
    - `/quiz skip` — end the quiz; the commit stays pending (and still counts as pending), marked as skipped,
      so it ranks behind every commit that has not been skipped; graded answers stay logged. An amend that
      replaces a skipped commit queues the new commit unskipped.
@@ -122,8 +131,15 @@ Claude Code update.
    garbage), on either try, and no grader output at all (an API error, an empty reply, a timeout) record and
    reveal nothing: the question stays current, and the answer is kept in `active.json` as unsent (never
    shown to the model) so a bare `/quiz` sends it again; it is cleared once graded. After the
-   grade, that question's key points are revealed — never before an attempt. Completing all 3 removes the
-   commit from pending.
+   grade, that question's key points are revealed — never before an attempt. A grade applies only to the
+   quiz and question it was asked for: if that quiz was skipped, moved on or replaced meanwhile, the
+   attempt is still logged and its grade shown, and nothing else changes; a pause or a takeover that came
+   meanwhile is kept (see 7). A grade whose row cannot be shown is still logged and the quiz moves on; a
+   notice says so. On a resend, an attempt whose saved id (see 9) is already in the log is not graded
+   again: its logged grade is shown with the key points and the quiz moves on, and text typed with that
+   resend is not graded; a saved attempt not in the log is graded again under its saved id and date.
+   Completing all 3 removes the commit from pending, then clears the quiz; if `queue.json` cannot be
+   written then, the quiz is still cleared and the commit stays pending (it can be quizzed again).
 7. **Pause.** While a quiz is active in this session, any prompt the person sends other than `/quiz …`
    pauses it, and so does session end. The person's prompts are those typed at the terminal, sent through
    Remote Control, the SDK host's own turn (`claude -p`), and the owner's own Slack ping; plugin, peer,
