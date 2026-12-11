@@ -1,6 +1,6 @@
 // Test helper (not a test file): a stand-in for $.model.complete. It records every request and
 // answers from a script, one reply per call; a call past the end of the script fails the test.
-import type { ModelCompleteRequest, ModelCompleteResult, ModelUsage } from 'claude-code'
+import type { ModelCompleteRequest, ModelCompleteResult, ModelTextBlock, ModelUsage } from 'claude-code'
 
 export const usageOf = (output = 900): ModelUsage => ({
   input_tokens: 5000, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
@@ -29,8 +29,21 @@ export const fakeModel = (...script: Step[]) => {
   return { complete, requests }
 }
 
-// The prompt's blocks as the request sent them (the generator always sends a list).
-export const blocksOf = (request: ModelCompleteRequest) => {
-  if (typeof request.prompt === 'string') throw new Error('expected prompt blocks, got a string')
-  return request.prompt
+// A text block exactly: `text`, and `cache: true` or nothing else. A message (`role`, `content`) is not one.
+const isTextBlock = (block: unknown): block is ModelTextBlock => {
+  if (typeof block !== 'object' || block === null || Array.isArray(block)) return false
+  const fields = block as Record<string, unknown>
+  return typeof fields.text === 'string' && (!('cache' in fields) || fields.cache === true) &&
+    Object.keys(fields).every(key => key === 'text' || key === 'cache')
+}
+
+// The prompt's text blocks as the request sent them. The generator and the grader always send a list of
+// text blocks: a string, or a list holding anything else (such as a message with a role), fails the test.
+export const blocksOf = (request: ModelCompleteRequest): readonly ModelTextBlock[] => {
+  const prompt: unknown = request.prompt
+  if (typeof prompt === 'string') throw new Error('expected prompt blocks, got a string')
+  if (!Array.isArray(prompt) || !prompt.every(isTextBlock)) {
+    throw new Error('expected text blocks only, got something else in the prompt (a message?)')
+  }
+  return prompt
 }
