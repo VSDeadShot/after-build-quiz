@@ -2,9 +2,19 @@
 
 Read SPEC.md first. SPEC.md is the source of truth; change it (with approval) before changing behaviour.
 
-Built against Claude Code 2.1.357. The function-hooks API is early access: re-run validate + tests (and
-calibration, and the live answer-isolation check in SPEC) after every Claude Code update, before any other
-work.
+Built against Claude Code 2.1.357. The function-hooks API is early access, so Claude Code updates are
+checked once a week, not after every update.
+
+## Weekly post-update check
+- When: at the start of Monday's work, before anything else, if the installed version is newer than the one
+  above.
+- What: read the changelog from the version above to the installed one, refresh the generated types, then
+  validate, tsc, tests, the integration checks and calibration. Then bump "Built against" here and in SPEC.
+- The live answer-isolation check in SPEC (the canary) runs only when a changelog entry could change how
+  command arguments, history, logging, paste or hook inputs are masked, stored or passed; and always at
+  milestones.
+- A changelog too vague to tell (such as "Bug fixes and reliability improvements"): record the version, and
+  cover it at the next milestone canary.
 
 ## Workflow
 - Propose before coding. No files written until the proposal is approved.
@@ -45,7 +55,7 @@ work.
   Also `node tests/integration/safe-data-dir-casts.mjs [folder]` (source scan; the test environment has no
   file system); isolated checks pass it the export.
 - Calibration: `claude -p "/quiz calibrate" --plugin-dir .` with `devMode` on (costs real model calls;
-  run when the grader changes and after Claude Code updates).
+  run when the grader changes and in the weekly check).
 - Manual runs: `claude --plugin-dir "<this folder>"` from a scratch repo under
   `%USERPROFILE%\Desktop\VSDeadShot\Scratch\abq-scratch` (never the temp folder: Storage Sense and cleanups
   empty it), with `dataDir` set to a scratch data folder there. Never test against a real repo or the real
