@@ -2,7 +2,7 @@
 
 Read SPEC.md first. SPEC.md is the source of truth; change it (with approval) before changing behaviour.
 
-Built against Claude Code 2.1.357. The function-hooks API is early access, so Claude Code updates are
+Built against Claude Code 2.1.358. The function-hooks API is early access, so Claude Code updates are
 checked once a week, not after every update.
 
 ## Weekly post-update check

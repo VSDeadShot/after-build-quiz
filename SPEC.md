@@ -2,7 +2,7 @@
 
 A Claude Code plugin that quizzes the author on their own commits so they learn from what gets built.
 
-Built against Claude Code 2.1.357 (function-hooks plugin API, early access). Once a week, not after
+Built against Claude Code 2.1.358 (function-hooks plugin API, early access). Once a week, not after
 every Claude Code update, re-run `claude plugin validate`, `tsc -p .`, `claude plugin test .` and the grader
 calibration on the installed version. The live answer-isolation check has its own rule (see Acceptance tests).
 
