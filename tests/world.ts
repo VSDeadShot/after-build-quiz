@@ -1,9 +1,9 @@
 // Test helper (not a test file): the world beneath the plugin for wiring tests
 // through the test kit — fake git, an in-memory data folder, a mock clock, the
 // session cwd and id, and recorders for the tool, prompts, session end, status
-// line and logs.
+// line, logs, registered commands, placed rows and command runs that reach core.
 import { mock } from 'claude-code/testing'
-import type { On, PromptSubmitInput } from 'claude-code'
+import type { CommandRunInput, CommandSpec, On, PromptSubmitInput } from 'claude-code'
 
 import { safeDataDirOf } from '../hooks/paths.ts'
 import { emptyQueue, saveQueue } from '../hooks/queue.ts'
@@ -38,6 +38,9 @@ export const world = (
   const statuses: (string | undefined)[] = []
   const logs: { text: string; to: string }[] = []
   const prompts: PromptSubmitInput[] = []
+  const commands: CommandSpec[] = [] // every $.command.register
+  const placed: string[] = [] // every $.ui.place id
+  const coreRuns: CommandRunInput[] = [] // command runs no plugin answered: they reached core
   let toolRuns = 0
   let endRuns = 0
   let isGitBroken = false
@@ -93,13 +96,26 @@ export const world = (
     return { sessionId: e.sessionId }
   })
   on('classic.CwdChanged', () => ({}))
+  on('command.register', ($, e) => {
+    commands.push(e)
+    return { value: { command: e.name } }
+  })
+  on('ui.place', ($, e) => {
+    placed.push(e.id)
+    return { value: { isPlaced: true as const, requestId: `request-${placed.length}` } }
+  })
+  // core: a run that no hook above answered says so as its output
+  on('command.run', ($, e) => {
+    coreRuns.push(e)
+    return { text: `core ran /${e.command}` }
+  })
 
   const settle = async () => {
     await clock.advance(0)
     await clock.settle()
   }
   return {
-    git, fs, order, touched, statuses, logs, prompts, clock, settle,
+    git, fs, order, touched, statuses, logs, prompts, commands, placed, coreRuns, clock, settle,
     toolRuns: () => toolRuns,
     endRuns: () => endRuns,
     breakGit: () => { isGitBroken = true },

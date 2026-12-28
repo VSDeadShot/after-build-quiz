@@ -1,6 +1,7 @@
-import type { EngineInterface, Register } from 'claude-code'
+import type { CommandRunInput, CommandRunResult, EngineInterface, Register } from 'claude-code'
 
 import { peekActive, updateActive } from './active.ts'
+import { parseArgs } from './args.ts'
 import { detectCommits, parseCommit } from './detect.ts'
 import type { DetectInput } from './detect.ts'
 import { makeLine } from './line.ts'
@@ -11,8 +12,11 @@ import { isPausingPrompt, pauseIfLive, statusLine, viewOf } from './pause.ts'
 import type { QuizView } from './pause.ts'
 import { peekQueue } from './queue.ts'
 import type { Queue, QueueIO } from './queue.ts'
+import { drawRow, makeRows } from './rows.tsx'
+import type { Rows } from './rows.tsx'
 import { readSettings } from './settings.ts'
 import type { Settings } from './settings.ts'
+import { NOTICES } from './steps.ts'
 import { sweepRepos } from './sweep.ts'
 
 // Hard rule (AGENTS): no hook throws, blocks or noticeably slows a command.
@@ -33,6 +37,8 @@ type State = {
   // Only a 'live' view makes a prompt or a session end touch the file. A read that fails keeps it. It goes
   // with the session it was seen in: /clear and /resume bring another id.
   quiz: { view: QuizView; sessionId: string | undefined }
+  isInteractive: boolean // false under `claude -p` and the SDK, where no row can be shown
+  rows: Rows | undefined // this load's placed rows, from session start on
 }
 
 const oneLine = (error: unknown): string => String(error).replace(/\s+/g, ' ').trim()
@@ -155,6 +161,59 @@ async function pauseQuiz($: EngineInterface, state: State, endingSession?: strin
   }
 }
 
+// SPEC 8: `/quiz` masks its own arguments. What runs beneath gets them blank, before anything else happens;
+// only `route` sees them as typed. The answer is this hook's own and always empty, so nothing typed, and
+// nothing from beneath, reaches a stored row or the model.
+export async function maskQuiz(
+  e: CommandRunInput,
+  next: (e: CommandRunInput) => Promise<CommandRunResult>,
+  route: (args: string) => void,
+): Promise<CommandRunResult> {
+  await next({ ...e, args: '' })
+  try {
+    route(e.args)
+  } catch {
+    // the arguments are masked and the answer stays empty; an error text could quote what was typed
+  }
+  return {}
+}
+
+// The mask's `.catch`, which gets the arguments as typed. It must call next first, with them blank: the engine
+// drops a `.catch` that fails before its next, and hands the typed text to the hooks beneath. So wire it by
+// reference, and put nothing (no use of `$`, no await) before that call.
+export function maskQuizOnError(
+  _$: EngineInterface,
+  e: CommandRunInput,
+  next: (e: CommandRunInput) => Promise<CommandRunResult>,
+): Promise<CommandRunResult> {
+  return next({ ...e, args: '' })
+}
+
+// What `/quiz` says until the quiz steps are wired: a fixed text, never anything typed. The reserved
+// subcommands read the same with or without a surface.
+function quizNotice(state: State, args: string): string {
+  const { kind } = parseArgs(args, state.settings.devMode)
+  if (kind === 'stats') return NOTICES.statsLater
+  if (kind === 'calibrate') return NOTICES.calibrateLater
+  if (!state.isInteractive) return kind === 'answer' ? NOTICES.noSurfaceAnswer : NOTICES.noSurface
+  return NOTICES.notWired
+}
+
+// At session start: the command itself, and this load's row ids (named after the clock, so that a reload
+// never reuses one).
+async function setUpQuiz($: EngineInterface, state: State) {
+  try {
+    state.rows ??= makeRows(String(await $.clock.now()))
+    await $.command.register({
+      name: 'quiz',
+      description: 'Quiz yourself on your latest commit',
+      argumentHint: '[<answer> | send | skip | stats]',
+    })
+  } catch (error) {
+    debug($, `/quiz not registered: ${oneLine(error)}`)
+  }
+}
+
 async function watch<R>($: EngineInterface, state: State, command: string, isBackground: boolean, run: () => Promise<R>): Promise<R> {
   const parsed = isBackground ? undefined : parseCommit(command)
   if (parsed === undefined) return run()
@@ -217,6 +276,8 @@ export const register: Register = (on, options) => {
     dataDirVerdict: undefined,
     shownOnce: new Set(),
     quiz: { view: 'none', sessionId: undefined },
+    isInteractive: false,
+    rows: undefined,
   }
 
   on('tool.call', { tool: 'Bash' }, ($, e, next) =>
@@ -236,12 +297,27 @@ export const register: Register = (on, options) => {
   // on the same one-at-a-time line as commit detections.
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    state.isInteractive = e.isInteractive
+    await setUpQuiz($, state)
     await showStatus($, state)
     const sessionCwd = e.cwd
     $.clock.after(0, () => {
       void state.line(() => sweepAfter($, state, sessionCwd))
     })
     return started
+  }).catch(($, e, next) => next(e))
+
+  // `/quiz`. The mask is registered first, so it is the outermost of the two; the hook beneath it answers
+  // the run, so that it never reaches core.
+  on('command.run', { command: 'quiz' }, ($, e, next) =>
+    maskQuiz(e, next, args => $.ui.log(quizNotice(state, args))),
+  ).catch(maskQuizOnError)
+  on('command.run', { command: 'quiz' }, () => ({}))
+
+  // SPEC 8: this load's own rows are drawn here; any other row goes on untouched.
+  on('ui.render', { component: 'Placed' }, ($, e, next) => {
+    const lines = state.rows?.linesOf(e.props)
+    return lines === undefined ? next(e) : drawRow($.ui.resolve(e), lines)
   }).catch(($, e, next) => next(e))
 
   // SPEC 7: a prompt from the person, other than /quiz, pauses the running quiz. The prompt goes

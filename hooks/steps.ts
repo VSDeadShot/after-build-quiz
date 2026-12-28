@@ -69,6 +69,10 @@ export const NOTICES = {
   finished: `${PREFIX}quiz finished; its commit is no longer pending`,
   finishedPending: `${PREFIX}quiz finished, but its commit could not be taken off the pending list; it may be quizzed again`,
   rowNotShown: `${PREFIX}the grade could not be shown here; the attempt was logged`,
+  // Reserved: what /quiz answers with until its parts are wired.
+  notWired: `${PREFIX}/quiz is not wired yet`,
+  statsLater: `${PREFIX}/quiz stats is not available yet`,
+  calibrateLater: `${PREFIX}/quiz calibrate is not available yet`,
 } as const
 
 const LABELS = { why: 'WHY', concept: 'CONCEPT', explain: 'EXPLAIN IT BACK' } as const

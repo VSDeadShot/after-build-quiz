@@ -210,7 +210,11 @@ describe('prompt.submit: what does not pause', () => {
       return { catch: () => undefined }
     }) as unknown as On
     register(recorder, {})
-    expect(events.sort()).toEqual(['classic.CwdChanged', 'prompt.submit', 'session.end', 'session.start', 'tool.call', 'tool.call'])
+    // 3i4a: /quiz adds its mask and its answer (command.run) and the drawing of its own rows (ui.render); neither pauses
+    expect(events.sort()).toEqual([
+      'classic.CwdChanged', 'command.run', 'command.run', 'prompt.submit', 'session.end', 'session.start',
+      'tool.call', 'tool.call', 'ui.render',
+    ])
   })
 })
 
