@@ -5,4 +5,4 @@ after-build-quiz-proposal.md
 .claude-plugin/types/
 
 # Session handoff notes
-CLAUDE_SUMMARY.md
+CLAUDE_SUMMARY*.md
