@@ -69,8 +69,7 @@ export const NOTICES = {
   finished: `${PREFIX}quiz finished; its commit is no longer pending`,
   finishedPending: `${PREFIX}quiz finished, but its commit could not be taken off the pending list; it may be quizzed again`,
   rowNotShown: `${PREFIX}the grade could not be shown here; the attempt was logged`,
-  // Reserved: what /quiz answers with until its parts are wired.
-  notWired: `${PREFIX}/quiz is not wired yet`,
+  // Reserved: what /quiz answers with until these parts are wired.
   statsLater: `${PREFIX}/quiz stats is not available yet`,
   calibrateLater: `${PREFIX}/quiz calibrate is not available yet`,
 } as const
@@ -120,10 +119,12 @@ const gradeRow = (quiz: ActiveQuiz, index: number, score: number | null, gap: st
   return lines.join('\n')
 }
 
-// What this session last showed: an answer is graded only against that question. With nothing in memory (a
-// new process, a restart, --continue) an answer is never graded: the question is shown first.
-type Shown = { startedAt: string; hash: string; current: number }
-const shownOf = (quiz: ActiveQuiz): Shown => ({ startedAt: quiz.startedAt, hash: quiz.commit.hash, current: quiz.current })
+// What was last shown, and the session it was shown in: an answer is graded only against that question, in that
+// session. With nothing shown in this session (a new process, a restart, --continue, /clear, /resume) an answer
+// is never graded: the question is shown first.
+type Shown = { sessionId: string; startedAt: string; hash: string; current: number }
+const shownOf = (quiz: ActiveQuiz, sessionId: string): Shown =>
+  ({ sessionId, startedAt: quiz.startedAt, hash: quiz.commit.hash, current: quiz.current })
 
 type Ask = { kind: 'answer'; text: string } | { kind: 'send' } | { kind: 'resend' }
 
@@ -194,12 +195,12 @@ export const makeSteps = (deps: StepDeps): Steps => {
 
   // Show first; resume only once a row was drawn, so a session with no surface takes nothing over.
   const showQuiz = async (quiz: ActiveQuiz) => {
+    const sessionId = deps.sessionId()
     if (!(await show(questionRow(quiz)))) {
       notice(NOTICES.noSurface)
       return
     }
-    shown = shownOf(quiz)
-    const sessionId = deps.sessionId()
+    shown = shownOf(quiz, sessionId)
     if (viewOf(quiz, sessionId) === 'live') {
       setView('live')
       return
@@ -295,7 +296,7 @@ export const makeSteps = (deps: StepDeps): Steps => {
         return
       }
       setView('live')
-      if (await show(questionRow(saved.quiz))) shown = shownOf(saved.quiz)
+      if (await show(questionRow(saved.quiz))) shown = shownOf(saved.quiz, sessionId)
       else notice(NOTICES.noSurface)
     } finally {
       if (preparing === mine) preparing = undefined
@@ -303,10 +304,11 @@ export const makeSteps = (deps: StepDeps): Steps => {
   }
 
   // The quiz moves past question `index`, if it still stands where the attempt `attemptId` left it; a
-  // pause or a takeover that came meanwhile is kept. The next question shows only in a live view (SPEC 7).
+  // pause or a takeover that came meanwhile is kept. The next question shows only in a live view (SPEC 7), and
+  // counts as shown in the session the answer was sent in (`sentIn`): after a /clear, the new one never saw it.
   // On the last question the commit leaves pending first, then active.json is cleared: a crash in between
   // leaves a quiz whose attempt is found in the log.
-  const advance = async (quiz: ActiveQuiz, index: number, attemptId: string, isRowShown: boolean) => {
+  const advance = async (quiz: ActiveQuiz, index: number, attemptId: string, isRowShown: boolean, sentIn: string) => {
     const sessionId = deps.sessionId()
     const isMine = (onDisk: ActiveQuiz | null): onDisk is ActiveQuiz =>
       isAt(onDisk, quiz, index) && onDisk.attempt?.id === attemptId
@@ -329,7 +331,7 @@ export const makeSteps = (deps: StepDeps): Steps => {
       const view = viewOf(now, sessionId)
       setView(view)
       if (!isFound || now === null || view !== 'live' || !isRowShown) return
-      if (await show(questionRow(now))) shown = shownOf(now)
+      if (await show(questionRow(now))) shown = shownOf(now, sentIn)
       else notice(NOTICES.noSurface)
       return
     }
@@ -364,9 +366,10 @@ export const makeSteps = (deps: StepDeps): Steps => {
   // A grade lands (SPEC 6, 9; P6): the attempt's id and date are saved first, then the log line is written,
   // the grade shown, and the quiz moved on. Applied only to the quiz and question it was asked for; if the
   // quiz changed meanwhile (skipped, moved on, replaced) the attempt is still logged and shown, and nothing
-  // else changes. `saved` is the attempt saved before a crash: graded again, it keeps its id and date.
-  const land = async (quiz: ActiveQuiz, index: number, text: string, graded: Landed, saved?: { id: string; date: string }) => {
-    const attempt = saved ?? { id: deps.newId(), date: deps.now() }
+  // else changes.
+  const land = async (
+    quiz: ActiveQuiz, index: number, text: string, graded: Landed, attempt: { id: string; date: string }, sentIn: string,
+  ) => {
     let isRead = false
     let isFound = false
     const marked = await deps.line(() =>
@@ -394,32 +397,34 @@ export const makeSteps = (deps: StepDeps): Steps => {
       setView(viewOf(marked.quiz, deps.sessionId()))
       return
     }
-    await advance(quiz, index, attempt.id, isRowShown)
+    await advance(quiz, index, attempt.id, isRowShown, sentIn)
   }
 
-  // An answer saved as unsent goes to the grader, off the line.
-  const gradeHeld = async (quiz: ActiveQuiz, text: string, saved?: { id: string; date: string }) => {
+  // An answer saved as unsent goes to the grader, off the line. The attempt is dated when it is sent; `saved`
+  // is the attempt saved before a crash: graded again, it keeps its id and date.
+  const gradeHeld = async (quiz: ActiveQuiz, text: string, sentIn: string, saved?: { id: string; date: string }) => {
     const index = quiz.current
+    const sentAt = deps.now()
     const graded = await grade(quiz, index, text)
     if (graded.kind === 'unavailable') {
       notice(NOTICES.gradeUnavailable)
       return
     }
-    await land(quiz, index, text, graded, saved)
+    await land(quiz, index, text, graded, saved ?? { id: deps.newId(), date: sentAt }, sentIn)
   }
 
   // D8: an attempt saved before a crash is looked up in the log by its id first. Found: its grade is shown
   // and the quiz moves on, with no model call. Not found: the held answer is graded again under that id.
-  const resolveLogged = async (quiz: ActiveQuiz, text: string, attempt: { id: string; date: string }) => {
+  const resolveLogged = async (quiz: ActiveQuiz, text: string, attempt: { id: string; date: string }, sentIn: string) => {
     const index = quiz.current
     const logged = await findLogged(attempt)
     if (logged === undefined) {
-      await gradeHeld(quiz, text, attempt)
+      await gradeHeld(quiz, text, sentIn, attempt)
       return
     }
     const isRowShown = await show(gradeRow(quiz, index, logged.score, logged.gap))
     if (!isRowShown) notice(NOTICES.rowNotShown)
-    await advance(quiz, index, attempt.id, isRowShown)
+    await advance(quiz, index, attempt.id, isRowShown, sentIn)
   }
 
   // One answer, send or resend: decided and saved in one step on the line, from what is on disk then.
@@ -429,9 +434,11 @@ export const makeSteps = (deps: StepDeps): Steps => {
     let plan: Plan | undefined
     const read = await deps.line(() =>
       deps.updateActive(onDisk => {
-        if (shown !== undefined &&
-          (onDisk === null || onDisk.startedAt !== shown.startedAt || onDisk.commit.hash !== shown.hash ||
-            onDisk.current !== shown.current)) {
+        // What another session was shown says nothing about a typed answer; send and resend grade what is held.
+        const seen = asked.kind === 'answer' && shown?.sessionId !== sessionId ? undefined : shown
+        if (seen !== undefined &&
+          (onDisk === null || onDisk.startedAt !== seen.startedAt || onDisk.commit.hash !== seen.hash ||
+            onDisk.current !== seen.current)) {
           plan = { kind: 'stale' }
           return onDisk
         }
@@ -439,7 +446,7 @@ export const makeSteps = (deps: StepDeps): Steps => {
           plan = { kind: 'none' }
           return onDisk
         }
-        if (asked.kind === 'answer' && shown === undefined) {
+        if (asked.kind === 'answer' && seen === undefined) {
           plan = { kind: 'unseen' }
           return onDisk
         }
@@ -504,7 +511,7 @@ export const makeSteps = (deps: StepDeps): Steps => {
       notice(NOTICES.saveFailed)
       return undefined
     }
-    shown = shownOf(plan.quiz)
+    shown = shownOf(plan.quiz, sessionId)
     setView(viewOf(plan.quiz, sessionId))
 
     if (plan.kind === 'draft') {
@@ -512,11 +519,11 @@ export const makeSteps = (deps: StepDeps): Steps => {
       return undefined
     }
     if (plan.kind === 'logged') {
-      await resolveLogged(plan.quiz, plan.text, plan.attempt)
+      await resolveLogged(plan.quiz, plan.text, plan.attempt, sessionId)
       if (asked.kind === 'answer') notice(NOTICES.notGraded)
       return undefined
     }
-    await gradeHeld(plan.quiz, plan.text)
+    await gradeHeld(plan.quiz, plan.text, sessionId)
     return undefined
   }
 
@@ -538,11 +545,12 @@ export const makeSteps = (deps: StepDeps): Steps => {
       return
     }
     await exclusive(async () => {
+      const sessionId = deps.sessionId()
       if (!(await show(questionRow(quiz)))) {
         notice(NOTICES.noSurface)
         return
       }
-      shown = shownOf(quiz)
+      shown = shownOf(quiz, sessionId)
       await ask({ kind: 'resend' })
     })
   }

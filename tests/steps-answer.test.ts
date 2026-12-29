@@ -716,3 +716,85 @@ describe('no leak', () => {
     expectNoEarlyKeyPoint(h)
   })
 })
+
+// /clear and /resume: the same process goes on under another session id, and that session has shown nothing yet.
+describe('an answer first sent in another session of the same process', () => {
+  // Question 2 shown here, then this process goes on as another session, with `onDisk` in active.json.
+  const switched = async (onDisk: ActiveQuiz) => {
+    const h = await shownHarness({ ...onDisk, current: 1 })
+    h.writeElsewhere(onDisk)
+    h.control.sessionId = OTHER
+    return h
+  }
+  const CLEARED = { isPaused: true, pausedAt: PAUSED_AT }
+
+  test('47. not graded, nothing logged: the text echoed, the question shown, a notice; the next answer is graded', async () => {
+    const h = await switched(quizOf(CLEARED))
+    await h.steps.answer(ANSWER)
+
+    expect(h.grades).toEqual([])
+    expect(h.rows[0]!.includes(ANSWER)).toBe(true)
+    expect(h.rows.at(-1)!.includes(QUESTIONS[1]!.question)).toBe(true)
+    expect(h.notices).toEqual([NOTICES.answerAgain])
+    expect(h.active()?.quiz?.held).toBe(null)
+    expect(await h.log()).toEqual([])
+    await h.steps.answer(ANSWER)
+    expect(h.grades.map(call => call.index)).toEqual([1])
+    expect(h.active()?.quiz?.current).toBe(2)
+    expectNoEarlyKeyPoint(h)
+  })
+
+  test('48. the quiz moved on since the earlier session showed it: the current question is shown, not refused as stale', async () => {
+    const h = await switched(quizOf({ ...CLEARED, current: 2 }))
+    await h.steps.answer(ANSWER)
+
+    expect(h.grades).toEqual([])
+    expect(h.rows.at(-1)!.includes(QUESTIONS[2]!.question)).toBe(true)
+    expect(h.notices).toEqual([NOTICES.answerAgain])
+    expect(await h.log()).toEqual([])
+  })
+
+  test('49. the next question a landing grade shows counts for the session that SENT the answer, not the one it lands in', async () => {
+    const h = await shownHarness(quizOf())
+    const { gate, open } = gateOf()
+    h.control.gradeGate = gate
+    const sent = h.steps.answer(ANSWER)
+    await drain()
+    expect(h.grades.map(call => call.index)).toEqual([1])
+    // Meanwhile this process goes on as another session, and the quiz on disk is that session's, running.
+    h.control.sessionId = OTHER
+    h.writeElsewhere({ ...h.active()!.quiz!, sessionId: OTHER })
+    open()
+    await sent
+    expect(h.active()?.quiz?.current).toBe(2)
+    expect(h.rows.at(-1)!.includes(QUESTIONS[2]!.question)).toBe(true)
+
+    h.notices.length = 0
+    await h.steps.answer(ANSWER)
+    expect(h.grades.map(call => call.index)).toEqual([1])
+    expect(h.notices).toEqual([NOTICES.answerAgain])
+    expect((await h.log()).length).toBe(1)
+  })
+
+  test('50. not too strict: paused in the SAME session, the answer is graded straight away', async () => {
+    const h = await shownHarness(quizOf(CLEARED))
+    await h.steps.answer(ANSWER)
+    expect(h.grades.map(call => call.index)).toEqual([1])
+    expect(h.notices).toEqual([])
+    expect(h.active()?.quiz?.current).toBe(2)
+  })
+
+  test('51. /quiz send is as before: it grades the held draft without showing the question again', async () => {
+    const h = await switched(quizOf({ ...CLEARED, held: DRAFT }))
+    await h.steps.send()
+    expect(h.grades.map(call => [call.index, call.answer])).toEqual([[1, DRAFT.text]])
+    expect(h.rows.filter(row => row.includes(QUESTIONS[1]!.question)).every(row => KP(1).every(point => row.includes(point)))).toBe(true)
+  })
+
+  test('52. /quiz send is as before: a draft of a question the earlier session never showed is still refused', async () => {
+    const h = await switched(quizOf({ ...CLEARED, current: 2, held: { kind: 'draft', text: 'CANARY-THEIRS for Q3 and' } }))
+    await h.steps.send()
+    expect(h.grades).toEqual([])
+    expect(h.notices).toEqual([NOTICES.staleView])
+  })
+})

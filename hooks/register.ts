@@ -1,22 +1,32 @@
-import type { CommandRunInput, CommandRunResult, EngineInterface, Register } from 'claude-code'
+import type {
+  CommandRunInput, CommandRunResult, EngineInterface, ModelCompleteRequest, ModelCompleteResult, Register,
+} from 'claude-code'
 
 import { peekActive, updateActive } from './active.ts'
 import { parseArgs } from './args.ts'
+import type { QuizArgs } from './args.ts'
+import { buildContextPack } from './context.ts'
 import { detectCommits, parseCommit } from './detect.ts'
 import type { DetectInput } from './detect.ts'
+import type { Run } from './git.ts'
 import { makeLine } from './line.ts'
 import type { Line } from './line.ts'
+import { appendAttempt, findAttempt } from './log.ts'
+import type { LogIO } from './log.ts'
 import { checkDataDir, resolveDataDir, safeDataDirOf } from './paths.ts'
-import type { DataDirVerdict, SafeDataDir } from './paths.ts'
+import type { DataDirVerdict, Exists, SafeDataDir } from './paths.ts'
 import { isPausingPrompt, pauseIfLive, statusLine, viewOf } from './pause.ts'
 import type { QuizView } from './pause.ts'
-import { peekQueue } from './queue.ts'
+import { peekQueue, takeNext, updateQueue } from './queue.ts'
 import type { Queue, QueueIO } from './queue.ts'
-import { drawRow, makeRows } from './rows.tsx'
-import type { Rows } from './rows.tsx'
+import { gradeAnswer, prepareQuiz } from './quiz.ts'
+import type { Complete } from './quiz.ts'
+import { drawRow, makeRows, showRow } from './rows.tsx'
+import type { Place, Rows } from './rows.tsx'
 import { readSettings } from './settings.ts'
 import type { Settings } from './settings.ts'
-import { NOTICES } from './steps.ts'
+import { makeSteps, NOTICES } from './steps.ts'
+import type { StepDeps, Steps } from './steps.ts'
 import { sweepRepos } from './sweep.ts'
 
 // Hard rule (AGENTS): no hook throws, blocks or noticeably slows a command.
@@ -24,7 +34,22 @@ import { sweepRepos } from './sweep.ts'
 // happens on a timer after its result has gone back.
 //
 // The engine requires every function `$` is passed to be declared at the top
-// of this file, so the per-load state travels in `State`.
+// of this file, so the per-load state travels in `State`. It also refuses to load a
+// module that stores `$`: what the quiz steps need of it is kept as small functions (`QuizRun`).
+
+// What the quiz steps reach the engine through, taken at each `/quiz` and renewed when a session starts.
+type QuizRun = {
+  run: Run
+  exists: Exists
+  io: LogIO // queue.json, active.json and the log
+  complete: Complete
+  place: Place
+  log: (text: string) => void
+  status: (text: string | undefined) => void
+  now: string // when it was taken
+  sessionId: string
+  dataDir: SafeDataDir
+}
 
 type State = {
   settings: Settings
@@ -39,7 +64,12 @@ type State = {
   quiz: { view: QuizView; sessionId: string | undefined }
   isInteractive: boolean // false under `claude -p` and the SDK, where no row can be shown
   rows: Rows | undefined // this load's placed rows, from session start on
+  quizRun: QuizRun | undefined // from the first /quiz on
 }
+
+// One model call is given up after this long, its own 180 s timeout and 5 s more: a call that never settles
+// would leave /quiz saying "grading" or "preparing" for good.
+const GIVE_UP_MS = 185_000
 
 const oneLine = (error: unknown): string => String(error).replace(/\s+/g, ' ').trim()
 
@@ -76,25 +106,28 @@ async function isoNow($: EngineInterface): Promise<string> {
   return new Date(await $.clock.now()).toISOString()
 }
 
-// The data folder, once it is known to be outside any repo; undefined means
-// do not write (told once if it is inside a repo, retried if it could not be checked).
-async function safeDataDir($: EngineInterface, state: State): Promise<SafeDataDir | undefined> {
+const insideRepo = (dataDir: string) =>
+  `after-build-quiz: ${dataDir} is inside a git repo; quizzes are not saved there. Set dataDir to a folder outside any repo.`
+
+// The data folder and whether it is outside any repo: kept once known, checked again if it could not be.
+async function checkedDataDir($: EngineInterface, state: State): Promise<{ dataDir: string; verdict: DataDirVerdict }> {
   const dataDir = await dataDirOf($, state)
   const verdict = state.dataDirVerdict ?? await checkDataDir(dataDir, {
     run: (argv, init) => $.process.run(argv, init),
     exists: path => $.fs.exists(path),
   })
-  if (!verdict.isSafe) {
-    if (!verdict.isInsideRepo) {
-      debug($, `data folder not checked: ${verdict.reason}`) // try again next time
-      return undefined
-    }
-    state.dataDirVerdict = verdict
-    noticeOnce($, state, 'dataDir', `after-build-quiz: ${dataDir} is inside a git repo; quizzes are not saved there. Set dataDir to a folder outside any repo.`)
-    return undefined
-  }
-  state.dataDirVerdict = verdict
-  return safeDataDirOf(dataDir, verdict)
+  if (verdict.isSafe || verdict.isInsideRepo) state.dataDirVerdict = verdict
+  else debug($, `data folder not checked: ${verdict.reason}`)
+  return { dataDir, verdict }
+}
+
+// The data folder, once it is known to be outside any repo; undefined means
+// do not write (told once if it is inside a repo).
+async function safeDataDir($: EngineInterface, state: State): Promise<SafeDataDir | undefined> {
+  const { dataDir, verdict } = await checkedDataDir($, state)
+  if (verdict.isSafe) return safeDataDirOf(dataDir, verdict)
+  if (verdict.isInsideRepo) noticeOnce($, state, 'dataDir', insideRepo(dataDir))
+  return undefined
 }
 
 async function detectAfter($: EngineInterface, state: State, input: Omit<DetectInput, 'now'>) {
@@ -189,14 +222,144 @@ export function maskQuizOnError(
   return next({ ...e, args: '' })
 }
 
-// What `/quiz` says until the quiz steps are wired: a fixed text, never anything typed. The reserved
-// subcommands read the same with or without a surface.
-function quizNotice(state: State, args: string): string {
-  const { kind } = parseArgs(args, state.settings.devMode)
+// What `/quiz` says without running a step: a fixed text, never anything typed. The reserved subcommands
+// read the same with or without a surface; headless (`claude -p`), no row can show and no timer survives.
+function fixedNotice(state: State, kind: QuizArgs['kind']): string | undefined {
   if (kind === 'stats') return NOTICES.statsLater
   if (kind === 'calibrate') return NOTICES.calibrateLater
   if (!state.isInteractive) return kind === 'answer' ? NOTICES.noSurfaceAnswer : NOTICES.noSurface
-  return NOTICES.notWired
+  return undefined
+}
+
+// The command answers at once: the step runs on a timer after it, however long the model takes.
+function routeQuiz($: EngineInterface, state: State, steps: Steps, typed: string) {
+  const args = parseArgs(typed, state.settings.devMode)
+  const notice = fixedNotice(state, args.kind)
+  if (notice !== undefined) {
+    $.ui.log(notice)
+    return
+  }
+  $.clock.after(0, () => {
+    void runQuiz($, state, steps, args)
+  })
+}
+
+// An error here goes unquoted, on screen and in the debug log: its text could hold quiz content (SPEC 8).
+async function runQuiz($: EngineInterface, state: State, steps: Steps, args: QuizArgs) {
+  try {
+    const { dataDir, verdict } = await checkedDataDir($, state)
+    if (!verdict.isSafe) {
+      $.ui.log(verdict.isInsideRepo ? insideRepo(dataDir) : NOTICES.failed)
+      return
+    }
+    state.quizRun = await takeQuizRun($, safeDataDirOf(dataDir, verdict))
+    if (args.kind === 'answer') await steps.answer(args.text)
+    else if (args.kind === 'send') await steps.send()
+    else if (args.kind === 'skip') await steps.skip()
+    else await steps.bare()
+  } catch {
+    $.ui.log(NOTICES.failed)
+    debug($, '/quiz failed')
+  }
+}
+
+async function takeQuizRun($: EngineInterface, dataDir: SafeDataDir): Promise<QuizRun> {
+  return {
+    run: (argv, init) => $.process.run(argv, init),
+    exists: path => $.fs.exists(path),
+    io: { ...ioOf($), list: async path => (await $.fs.list(path)).map(entry => entry.name) },
+    complete: request => completeOrGiveUp($, request),
+    place: id => $.ui.place({ id }),
+    log: text => $.ui.log(text),
+    status: text => $.ui.status(text),
+    now: await isoNow($),
+    sessionId: await $.session.id(),
+    dataDir,
+  }
+}
+
+// One model call and its own time limit, which ends with it. Given up is a failed call: unavailable, never
+// asked again from here, and a reply that comes after it goes nowhere.
+async function completeOrGiveUp($: EngineInterface, request: ModelCompleteRequest): Promise<ModelCompleteResult> {
+  let giveUp = () => {}
+  const givenUp = new Promise<never>((_resolve, reject) => {
+    giveUp = () => reject(new Error('no reply in time'))
+  })
+  const limit = $.clock.after(GIVE_UP_MS, () => giveUp())
+  try {
+    return await Promise.race([$.model.complete(request), givenUp])
+  } finally {
+    limit.cancel()
+  }
+}
+
+// A session.start under another id: a grade or a quiz still under way lands in that session. (/clear raises
+// none, by the engine types: there session.end has paused the quiz.)
+async function renewQuizRun($: EngineInterface, state: State) {
+  if (state.quizRun === undefined) return
+  try {
+    state.quizRun = await takeQuizRun($, state.quizRun.dataDir)
+  } catch {
+    debug($, '/quiz keeps the session it had')
+  }
+}
+
+const quizRunOf = (state: State): QuizRun => {
+  if (state.quizRun === undefined) throw new Error('no /quiz yet')
+  return state.quizRun
+}
+
+// The steps' effects (one makeSteps per load). Each reads `state.quizRun` when it is used, not when it is made.
+const stepDepsOf = (state: State): StepDeps => ({
+  line: state.line,
+  now: () => quizRunOf(state).now,
+  sessionId: () => quizRunOf(state).sessionId,
+  takeNext: async () => {
+    const { io, dataDir, now, run, exists } = quizRunOf(state)
+    return takeNext(io, dataDir, now, { run, exists })
+  },
+  updateQueue: async change => {
+    const { io, dataDir, now } = quizRunOf(state)
+    return updateQueue(io, dataDir, now, change)
+  },
+  updateActive: async change => {
+    const { io, dataDir, now } = quizRunOf(state)
+    return updateActive(io, dataDir, now, change)
+  },
+  prepare: async entry => {
+    const { io, dataDir, now, run, complete } = quizRunOf(state)
+    return prepareQuiz({
+      run, now, complete, model: state.settings.model,
+      updateQueue: change => state.line(() => updateQueue(io, dataDir, now, change)),
+    }, entry)
+  },
+  grade: async (quiz, index, answer) => {
+    const { run, complete } = quizRunOf(state)
+    const built = await buildContextPack(run, quiz.commit)
+    if (!built.isBuilt) return { kind: 'unavailable', reason: 'pack' }
+    return gradeAnswer(complete, built.pack, quiz.questions[index]!, answer, state.settings.model)
+  },
+  appendLog: async attempt => {
+    const { io, dataDir, now } = quizRunOf(state)
+    return appendAttempt(io, dataDir, attempt, { now })
+  },
+  findLogged: async attempt => {
+    const { io, dataDir } = quizRunOf(state)
+    return findAttempt(io, dataDir, attempt)
+  },
+  newId: () => crypto.randomUUID(),
+  show: async text => (state.rows === undefined ? false : showRow(state.rows, quizRunOf(state).place, text)),
+  notice: text => quizRunOf(state).log(text),
+  setView: view => {
+    state.quiz = { view, sessionId: quizRunOf(state).sessionId }
+    void state.line(() => showQuizStatus(state))
+  },
+})
+
+async function showQuizStatus(state: State) {
+  const { io, dataDir, status } = quizRunOf(state)
+  const loaded = await peekQueue(io, dataDir)
+  status(statusLine(loaded.queue, state.quiz.view))
 }
 
 // At session start: the command itself, and this load's row ids (named after the clock, so that a reload
@@ -278,7 +441,9 @@ export const register: Register = (on, options) => {
     quiz: { view: 'none', sessionId: undefined },
     isInteractive: false,
     rows: undefined,
+    quizRun: undefined,
   }
+  const steps = makeSteps(stepDepsOf(state))
 
   on('tool.call', { tool: 'Bash' }, ($, e, next) =>
     watch($, state, e.command, e.run_in_background === true, () => next(e)),
@@ -299,6 +464,7 @@ export const register: Register = (on, options) => {
     const started = await next(e)
     state.isInteractive = e.isInteractive
     await setUpQuiz($, state)
+    await renewQuizRun($, state)
     await showStatus($, state)
     const sessionCwd = e.cwd
     $.clock.after(0, () => {
@@ -310,7 +476,7 @@ export const register: Register = (on, options) => {
   // `/quiz`. The mask is registered first, so it is the outermost of the two; the hook beneath it answers
   // the run, so that it never reaches core.
   on('command.run', { command: 'quiz' }, ($, e, next) =>
-    maskQuiz(e, next, args => $.ui.log(quizNotice(state, args))),
+    maskQuiz(e, next, typed => routeQuiz($, state, steps, typed)),
   ).catch(maskQuizOnError)
   on('command.run', { command: 'quiz' }, () => ({}))
 
@@ -322,14 +488,18 @@ export const register: Register = (on, options) => {
 
   // SPEC 7: a prompt from the person, other than /quiz, pauses the running quiz. The prompt goes
   // down first and comes back exactly as the engine answered it; the pause is recorded afterwards,
-  // on a timer. With no running quiz in this session, this costs one comparison and no I/O.
+  // on a timer. A quiz still being prepared only takes note, and is saved paused. With neither in this
+  // session, this costs a few comparisons and no I/O.
   on('prompt.submit', async ($, e, next) => {
     const entered = await next(e)
     try {
-      if (state.quiz.view === 'live' && entered.drop === undefined && isPausingPrompt(e)) {
-        $.clock.after(0, () => {
-          void state.line(() => pauseQuiz($, state))
-        })
+      if (entered.drop === undefined && isPausingPrompt(e)) {
+        steps.notePause()
+        if (state.quiz.view === 'live') {
+          $.clock.after(0, () => {
+            void state.line(() => pauseQuiz($, state))
+          })
+        }
       }
     } catch {
       // the prompt has entered: nothing here may change that
@@ -342,6 +512,7 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     const ended = await next(e)
     try {
+      steps.notePause()
       if (state.quiz.view === 'live') {
         await state.line(() => pauseQuiz($, state, e.sessionId))
       }

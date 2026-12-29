@@ -54,6 +54,8 @@ checked once a week, not after every update.
   runs hooks/*.ts directly). `claude plugin test` has no processes, so real-git checks live here.
   Also `node tests/integration/safe-data-dir-casts.mjs [folder]` (source scan; the test environment has no
   file system); isolated checks pass it the export.
+  Also `node tests/integration/model-complete-calls.mjs [folder]` (source scan: `$.model.complete` is only ever
+  called in place, never passed around); isolated checks pass it the export.
 - Calibration: `claude -p "/quiz calibrate" --plugin-dir .` with `devMode` on (costs real model calls;
   run when the grader changes and in the weekly check).
 - Manual runs: `claude --plugin-dir "<this folder>"` from a scratch repo under

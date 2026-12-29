@@ -199,6 +199,17 @@ export const appendAttempt = (
   return run
 }
 
+// One attempt, looked up by its id in the UTC month of its own date, where appendNow put it. Not found,
+// unreadable, or a date that is none: undefined.
+export const findAttempt = async (
+  io: LogIO, dataDir: SafeDataDir, attempt: { id: string; date: string },
+): Promise<LogEntry | undefined> => {
+  const time = Date.parse(attempt.date)
+  if (Number.isNaN(time)) return undefined
+  const loaded = await loadMonth(io, dataDir, new Date(time).toISOString().slice(0, 7))
+  return loaded.isReadable ? loaded.copy.entries.find(entry => entry.id === attempt.id) : undefined
+}
+
 // Every month's valid entries, oldest first; `.tmp`-only months count, corrupt copies and other files do not.
 export const readLog = async (io: LogIO, dataDir: SafeDataDir): Promise<LogRead> => {
   const read: LogRead = { entries: [], skipped: 0, unreadable: [] }

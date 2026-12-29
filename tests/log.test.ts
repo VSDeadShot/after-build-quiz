@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { REDACTED } from '../hooks/context.ts'
+import * as logModule from '../hooks/log.ts'
 import { appendAttempt, LOG_LIMITS, readLog } from '../hooks/log.ts'
-import type { Attempt, LogIO } from '../hooks/log.ts'
+import type { Attempt, LogEntry, LogIO } from '../hooks/log.ts'
 import { safeDataDirOf } from '../hooks/paths.ts'
+import type { SafeDataDir } from '../hooks/paths.ts'
 
 const DIR = safeDataDirOf('C:/data', { isSafe: true })
 const NOW = '2026-11-02T10:00:00.000Z'
@@ -347,5 +349,64 @@ describe('readLog', () => {
       void readLog(io, 'C:/data')
     }
     expect(typeof unchecked).toBe('function')
+  })
+})
+
+describe('findAttempt: one attempt by its id, in the month it was sent', () => {
+  // Read through the module namespace so this file loads before the export exists (red: assertion failures).
+  type FindAttempt = (io: LogIO, dataDir: SafeDataDir, attempt: { id: string; date: string }) => Promise<LogEntry | undefined>
+  const findAttempt = (): FindAttempt => {
+    const found = (logModule as unknown as { findAttempt?: FindAttempt }).findAttempt
+    expect(typeof found).toBe('function')
+    return found!
+  }
+  const fileOf = (month: string) => `C:/data/log/${month}.jsonl`
+
+  test('(a) found in its month, among others, as it was logged', async () => {
+    const find = findAttempt()
+    const fs = fakeFs({ [MAIN]: lineOf(attempt({ id: 'other' })) + lineOf(attempt()) + lineOf(attempt({ id: 'last' })) })
+    expect(await find(fs.io, DIR, { id: 'a1', date: attempt().date })).toEqual({ v: 1, ...attempt() })
+    expect(await find(fs.io, DIR, { id: 'nobody', date: attempt().date })).toBeUndefined()
+    expect(fs.writes).toEqual([])
+  })
+
+  test('(b) sent on the last minute of a month and looked up in the next: found in the month it was sent', async () => {
+    const find = findAttempt()
+    const sent = attempt({ date: '2026-11-30T23:59:00.000Z' })
+    const fs = fakeFs({ [fileOf('2026-12')]: lineOf(attempt({ id: 'december', date: '2026-12-01T00:01:00.000Z' })) })
+    await appendAttempt(fs.io, DIR, sent, { now: '2026-12-01T00:02:00.000Z' })
+    expect((await find(fs.io, DIR, { id: 'a1', date: sent.date }))?.date).toBe('2026-11-30T23:59:00.000Z')
+  })
+
+  test('(c) a date with an offset is looked up in its UTC month, as it was logged', async () => {
+    const find = findAttempt()
+    const date = '2026-12-01T03:00:00+05:30' // 2026-11-30T21:30Z
+    const fs = fakeFs()
+    await append(fs.io, attempt({ date }))
+    expect([...fs.store.keys()].includes(MAIN)).toBe(true)
+    expect((await find(fs.io, DIR, { id: 'a1', date }))?.id).toBe('a1')
+  })
+
+  test('(d) the same id in another month only: not found', async () => {
+    const find = findAttempt()
+    const fs = fakeFs({ [fileOf('2026-10')]: lineOf(attempt({ date: '2026-10-02T09:00:00.000Z' })) })
+    expect(await find(fs.io, DIR, { id: 'a1', date: '2026-11-02T09:14:03.120Z' })).toBeUndefined()
+    expect((await find(fs.io, DIR, { id: 'a1', date: '2026-10-02T09:00:00.000Z' }))?.id).toBe('a1')
+  })
+
+  test('(e) a month that cannot be read, a file system that fails or a date that is none: not found, never a throw', async () => {
+    const find = findAttempt()
+    const fs = fakeFs({ [TMP]: lineOf(attempt()) })
+    fs.makeUnreadable(MAIN)
+    expect(await find(fs.io, DIR, { id: 'a1', date: attempt().date })).toBeUndefined()
+    expect(await find(fakeFs({ [MAIN]: lineOf(attempt()) }).io, DIR, { id: 'a1', date: 'no date' })).toBeUndefined()
+    fs.breakAll()
+    expect(await find(fs.io, DIR, { id: 'a1', date: attempt().date })).toBeUndefined()
+  })
+
+  test('(f) a month that has only its .tmp copy counts, as in readLog', async () => {
+    const find = findAttempt()
+    const fs = fakeFs({ [TMP]: lineOf(attempt()) })
+    expect((await find(fs.io, DIR, { id: 'a1', date: attempt().date }))?.id).toBe('a1')
   })
 })

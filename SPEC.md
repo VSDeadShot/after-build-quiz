@@ -49,9 +49,9 @@ calibration on the installed version. The live answer-isolation check has its ow
      graded, it is refused: echoed, not graded, nothing written. An answer typed in a session whose view is
      stale (the quiz this session last showed has since been moved on, finished or replaced in another
      session) is refused and echoed: it is never graded against another question and starts no quiz. A
-     session that has shown no question since it started (a new process, a restart, `--continue`) never
-     grades the answer it is first sent: it shows the current question as `/quiz` does (an unsent answer
-     is not sent), echoes the text, and a notice asks for the answer again.
+     session that has shown no question since it started (a new process, a restart, `--continue`, `/clear`,
+     `/resume`) never grades the answer it is first sent: it shows the current question as `/quiz` does (an
+     unsent answer is not sent), echoes the text, and a notice asks for the answer again.
    - `/quiz send` — grade the held draft as it is; with an unsent answer, send it again; with neither held,
      a notice says so. On a stale view it is refused, as an answer is.
    - `/quiz skip` — end the quiz; the commit stays pending (and still counts as pending), marked as skipped,
@@ -130,7 +130,9 @@ calibration on the installed version. The live answer-isolation check has its ow
    revealed and the quiz moves on. A reply that is not one JSON object (a refusal, a reply cut short,
    garbage), on either try, and no grader output at all (an API error, an empty reply, a timeout) record and
    reveal nothing: the question stays current, and the answer is kept in `active.json` as unsent (never
-   shown to the model) so a bare `/quiz` sends it again; it is cleared once graded. After the
+   shown to the model) so a bare `/quiz` sends it again; it is cleared once graded. Each model call, a
+   question call (5) included, is given up 185 seconds after it was made (its own timeout is 180) and
+   counts as no reply: nothing is asked again by itself, and a reply that comes later is ignored. After the
    grade, that question's key points are revealed — never before an attempt. A grade applies only to the
    quiz and question it was asked for: if that quiz was skipped, moved on or replaced meanwhile, the
    attempt is still logged and its grade shown, and nothing else changes; a pause or a takeover that came
@@ -169,7 +171,8 @@ calibration on the installed version. The live answer-isolation check has its ow
    `score` and `gap` are null when ungraded; `codeRefs` are the lines the gap cites (`[]` when ungraded).
    `id` names the attempt: the quiz step makes it, and saves it
    with `date` in `active.json` before the log write, and an `id` already in the file is not appended
-   again. Lines of the answer, gap, question and subject that look like secrets (see 5) are replaced with
+   again. `date` is when the answer was sent, not when its grade landed.
+   Lines of the answer, gap, question and subject that look like secrets (see 5) are replaced with
    the marker before they are written; then the answer is cut at 8,000 characters and the question and gap
    at 2,000, ending in `[… N characters cut]`. The month is the UTC month of `date`. Log writes are
    crash-safe (the whole month file to `.tmp`, then to the file; a load takes the copy with more valid
@@ -305,6 +308,15 @@ during that window may be missed.
 Shift+Enter sends the prompt instead of adding a line. The cut-off check (4) holds a single-line answer
 that looks cut off; one cut at a point that looks finished (a CONCEPT phrase, or a WHY or EXPLAIN line
 ending in a full stop) is graded as sent, with no undo. Multi-line answers use Ctrl+J.
+A commit that only removes 10 or more lines is queued, but what the removal affects may be code the diff
+does not show, which a question can't cite.
+Placed rows are gone after `--continue` or a plugin reload; the log keeps every attempt, and `/quiz` shows
+the current question again.
+After `/clear` or a restart, `/quiz send` still grades a held draft without showing the question again.
+`claude -p "/quiz"` prints only a blank line: the notice that no quiz can be shown there is not printed.
+Another plugin's `ui.render` hook, or a `command.run` hook above this plugin's, can see quiz content. When a
+`command.run` hook fails and its `.catch` fails too before it calls `next`, Claude Code hands the typed text
+to the hooks beneath; `/quiz`'s own `.catch` calls `next` first, so it does not do this itself.
 
 ## v2 (out of scope)
 Re-asking weak spots; mock-interview mode; fundamentals mode; cross-repo views; optional global

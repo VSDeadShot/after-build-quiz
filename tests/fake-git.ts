@@ -179,6 +179,10 @@ const answer = (repo: FakeRepo, args: string[]): ProcessRunResult => {
     // real git: the message, the NUL from %x00, two newlines, then the diff (checked in the integration script)
     return result(0, joined === numstat ? found.numstat : `${found.message}\x00\n\n${found.patch}`)
   }
+  if (args[0] === 'cat-file' && args[1] === '-e' && args.length === 3 && args[2]!.endsWith('^{commit}')) {
+    const sha = args[2]!.slice(0, -'^{commit}'.length)
+    return repo.commits.has(sha) ? result(0, '') : result(128, '', `fatal: Not a valid object name ${args[2]!}`)
+  }
   if (args[0] === 'cat-file' && args[1] === 'blob' && args.length === 3) {
     const [sha, ...path] = args[2]!.split(':')
     const content = repo.commits.get(sha!)?.blobs[path.join(':')]
