@@ -309,6 +309,13 @@ const quizRunOf = (state: State): QuizRun => {
   return state.quizRun
 }
 
+// The redraw is not awaited: `step` may be running on the line, and a step that waits for its own line never ends.
+const thenStatus = async <T>(state: State, step: Promise<T>): Promise<T> => {
+  const done = await step
+  void state.line(() => showQuizStatus(state))
+  return done
+}
+
 // The steps' effects (one makeSteps per load). Each reads `state.quizRun` when it is used, not when it is made.
 const stepDepsOf = (state: State): StepDeps => ({
   line: state.line,
@@ -316,11 +323,11 @@ const stepDepsOf = (state: State): StepDeps => ({
   sessionId: () => quizRunOf(state).sessionId,
   takeNext: async () => {
     const { io, dataDir, now, run, exists } = quizRunOf(state)
-    return takeNext(io, dataDir, now, { run, exists })
+    return thenStatus(state, takeNext(io, dataDir, now, { run, exists }))
   },
   updateQueue: async change => {
     const { io, dataDir, now } = quizRunOf(state)
-    return updateQueue(io, dataDir, now, change)
+    return thenStatus(state, updateQueue(io, dataDir, now, change))
   },
   updateActive: async change => {
     const { io, dataDir, now } = quizRunOf(state)
@@ -330,7 +337,7 @@ const stepDepsOf = (state: State): StepDeps => ({
     const { io, dataDir, now, run, complete } = quizRunOf(state)
     return prepareQuiz({
       run, now, complete, model: state.settings.model,
-      updateQueue: change => state.line(() => updateQueue(io, dataDir, now, change)),
+      updateQueue: change => thenStatus(state, state.line(() => updateQueue(io, dataDir, now, change))),
     }, entry)
   },
   grade: async (quiz, index, answer) => {

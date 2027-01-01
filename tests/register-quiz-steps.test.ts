@@ -1,15 +1,17 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { CommandRunResult, EngineInterface, On } from 'claude-code'
 
 import type { LogEntry } from '../hooks/log.ts'
 import { PAUSED_STATUS } from '../hooks/pause.ts'
+import { saveQueue } from '../hooks/queue.ts'
+import { register } from '../hooks/register.ts'
 import { NOTICES } from '../hooks/steps.ts'
 import { commit } from './fake-git.ts'
-import { aborted, apiError } from './fake-model.ts'
+import { aborted, answered, apiError } from './fake-model.ts'
 import { ACTIVE } from './quiz-fixture.ts'
 import { DATA, OLD, pendingEntry, SESSION } from './world.ts'
-import { ANSWERS, generated, GIVE_UP, graded, HEADLESS, QUESTIONS, quizWorld, REJECTED, TOP } from './world-quiz.ts'
+import { ANSWERS, generated, GIVE_UP, graded, HEADLESS, INTERACTIVE, QUESTIONS, quizWorld, REJECTED, TOP } from './world-quiz.ts'
 import type { Options, QuizWorld } from './world-quiz.ts'
 
 // 3i4b: /quiz through the wiring, with the real steps, stores, log, context pack and rows over a fake model,
@@ -588,6 +590,131 @@ describe('8 the status line follows /quiz', () => {
       expect(q.statuses.at(-1)).toBe(status)
     })
   }
+
+  // The queue changes at /quiz and no quiz comes of it, or not yet: the count follows all the same.
+  const reasons = (q: QuizWorld) => q.queue().expired.map(entry => entry.reason)
+
+  test('the only commit is missing: it expires at /quiz, and the count is cleared', async ($, on) => {
+    const q = await quizWorld(on)
+    await q.start($)
+    expect(q.statuses.at(-1)).toBe('1 quiz pending')
+    q.repo.commits.delete(q.hash)
+    expect((await q.typed($, '')).notices).toEqual([NOTICES.nothingPending])
+    expect([q.queue().pending, reasons(q)]).toEqual([[], ['missing']])
+    expect(q.statuses.at(-1)).toBe(undefined)
+  })
+
+  test('the newest of two is missing: one fewer already while the other one\'s questions are being written', async ($, on) => {
+    const q = await quizWorld(on, { others: [{ ...OTHER, committedAt: '2026-09-02T10:00:00Z' }] }) // not in the repo
+    await q.start($)
+    expect(q.statuses.at(-1)).toBe('2 quizzes pending')
+    expect((await q.typed($, '')).notices).toEqual([])
+    expect([q.calls.length, q.giveUps()]).toEqual([1, ['waiting']])
+    expect([q.queue().pending.map(entry => entry.hash), reasons(q)]).toEqual([[q.hash], ['missing']])
+    expect(q.statuses.at(-1)).toBe('1 quiz pending')
+  })
+
+  test('two replies not grounded in the diff: the commit expires, and the count is cleared', async ($, on) => {
+    const q = await preparing($, on)
+    expect(q.statuses.at(-1)).toBe('1 quiz pending')
+    const before = q.logs.length
+    const ungrounded = generated(QUESTIONS.map(one => ({ ...one, codeRefs: ['src/nowhere.ts:1'] })))
+    await q.reply(1, ungrounded)
+    await q.reply(2, ungrounded)
+    expect(q.shown(before)).toEqual([NOTICES.ungrounded])
+    expect([q.queue().pending, reasons(q)]).toEqual([[], ['ungrounded']])
+    expect(q.statuses.at(-1)).toBe(undefined)
+  })
+
+  test('finishing, but active.json cannot be cleared: the commit is off pending, and the count is cleared', async ($, on) => {
+    const q = await quizWorld(on, { quiz: { current: 2 } })
+    await q.start($)
+    await q.typed($, '')
+    await q.typed($, A3)
+    expect(q.statuses.at(-1)).toBe('1 quiz pending')
+    const write = q.fs.io.write
+    q.fs.io.write = async (path, text) => {
+      if (path.startsWith(ACTIVE) && (JSON.parse(text) as { quiz: unknown }).quiz === null) throw new Error('EACCES')
+      await write(path, text)
+    }
+    const before = q.logs.length
+    await q.reply(1, graded(1, A3, 'CANARY-GAP'))
+    expect(q.shown(before)).toEqual([NOTICES.saveFailed])
+    expect([q.active()?.current, q.queue().pending]).toEqual([2, []])
+    expect(q.statuses.at(-1)).toBe(undefined)
+  })
+
+  test('another session took the last commit off pending: /quiz finds none, and the count is cleared', async ($, on) => {
+    const q = await quizWorld(on)
+    await q.start($)
+    expect(q.statuses.at(-1)).toBe('1 quiz pending')
+    await saveQueue(q.fs.io, DATA, { ...q.queue(), pending: [] })
+    expect((await q.typed($, '')).notices).toEqual([NOTICES.nothingPending])
+    expect(q.statuses.at(-1)).toBe(undefined)
+  })
+})
+
+describe('8b the status line cannot be drawn', () => {
+  // Without the engine: register's own hooks over a hand-made `$`, on the files and the git of quizWorld. The engine
+  // drops an error from $.ui.status before this plugin sees it, so in the other tests no redraw can fail.
+  // A rejection nobody handles fails the run by itself ("the file ran to its end").
+  test('/quiz still makes its quiz and shows question 1, with no notice and no unhandled rejection', async (_$, on) => {
+    const q = await quizWorld(on)
+    type Hook = ($: EngineInterface, e: unknown, next: (e: unknown) => Promise<unknown>) => Promise<unknown>
+    const hooks: { event: string; hook: Hook }[] = []
+    register(((event: string, ...rest: unknown[]) => {
+      hooks.push({ event, hook: rest.at(-1) as Hook })
+      return { catch: () => undefined }
+    }) as unknown as On, {})
+    const hookOf = (event: string) => hooks.find(one => one.event === event)!.hook
+
+    const timers: (() => void)[] = []
+    const logs: string[] = []
+    const placed: string[] = []
+    let isBroken = false
+    let failed = 0
+    const fake = {
+      env: { get: async (name: string) => (name === 'USERPROFILE' ? DATA.slice(0, DATA.lastIndexOf('/')) : undefined) },
+      clock: {
+        now: async () => Date.parse(OLD),
+        after: (ms: number, run: () => void) => {
+          if (ms === 0) timers.push(run)
+          return { cancel: () => undefined }
+        },
+      },
+      fs: { ...q.fs.io, exists: async (path: string) => path === 'C:/' || path === TOP || q.fs.io.exists(path), list: async () => [] },
+      process: { run: q.git.run },
+      session: { id: async () => SESSION, cwd: async () => INTERACTIVE.cwd },
+      command: { register: async () => ({ command: 'quiz' }) },
+      model: { complete: async () => answered(generated()) },
+      ui: {
+        log: (text: string) => { logs.push(text) },
+        place: async ({ id }: { id: string }) => { placed.push(id); return { isPlaced: true } },
+        status: () => {
+          if (!isBroken) return
+          failed++
+          throw new Error('STATUS-DOWN')
+        },
+      },
+    } as unknown as EngineInterface
+    const settle = async () => {
+      for (let round = 0; round < 20; round++) {
+        for (const run of timers.splice(0)) run()
+        for (let i = 0; i < 200; i++) await Promise.resolve()
+      }
+    }
+
+    await hookOf('session.start')(fake, INTERACTIVE, async e => e)
+    await settle()
+    isBroken = true
+    const ran = await hookOf('command.run')(fake, { command: 'quiz', args: '' }, async () => ({})) as CommandRunResult
+    await settle()
+
+    expect(failed > 0).toBe(true) // a redraw was tried, and failed
+    expect([ran, logs]).toEqual([{}, []])
+    expect([q.active()?.commit.hash, q.active()?.current, q.active()?.isPaused]).toEqual([q.hash, 0, false])
+    expect(placed.length).toBe(2) // "preparing", then question 1
+  })
 })
 
 describe('9 a data folder inside a repo', () => {
